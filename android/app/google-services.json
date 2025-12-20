@@ -1,0 +1,49 @@
+{
+  "project_info": {
+    "project_number": "1026027675054",
+    "firebase_url": "https://eegapp-bc3fa-default-rtdb.firebaseio.com",
+    "project_id": "eegapp-bc3fa",
+    "storage_bucket": "eegapp-bc3fa.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1026027675054:android:781719720dbf1195303c3f",
+        "android_client_info": {
+          "package_name": "com.android.application"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDONVVI7zwZTbPz6AzAkMOzIRyGvIn3gcw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1026027675054:android:7b01a0f16bf016d8303c3f",
+        "android_client_info": {
+          "package_name": "com.neurotech.mind_metric"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDONVVI7zwZTbPz6AzAkMOzIRyGvIn3gcw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
