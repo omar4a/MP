@@ -19,6 +19,8 @@ Configuration (env or appsettings.json):
 - EEG_UPLOAD_SECONDS (default 1.0)
 - EEG_COMMAND_POLL_SECONDS (default 1.0)
 - EEG_STATUS_SECONDS (default max(1.0, upload))
+- EEG_HISTORY_SECONDS (default 5.0)
+- EEG_HISTORY_DAYS (default 90)
 - EEG_MAINS_HZ (default 50)
 - EEG_CONTACT_RATIO (default 0.85)
 - EEG_FLATLINE_RATIO (default 0.05)
@@ -33,6 +35,7 @@ Control channel:
 import json
 import logging
 import os
+import re
 import sys
 import time
 from collections import Counter, deque
@@ -83,6 +86,7 @@ FCM_V1_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 FCM_V1_ENDPOINT = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
 
 logger = logging.getLogger("eeg_bridge")
+BAND_KEYS = ("delta", "theta", "alpha", "beta", "gamma")
 
 
 def _configure_logging() -> None:
@@ -142,6 +146,11 @@ class RtdbClient:
             return None
         return json.loads(data.decode("utf-8"))
 
+    def delete(self, path: str) -> None:
+        request = Request(self._url(path), method="DELETE")
+        with urlopen(request, timeout=self.timeout) as response:
+            response.read()
+
 
 def _load_fcm_service_account_path(firebase_cfg: dict) -> Optional[str]:
     path = (
@@ -168,6 +177,88 @@ def _load_fcm_server_key(firebase_cfg: dict) -> Optional[str]:
         key = firebase_cfg.get("FcmServerKey") or firebase_cfg.get("FCMServerKey")
     return _as_str(key)
 
+
+def _day_key_for_ms(ts_ms: int) -> str:
+    return time.strftime("%Y%m%d", time.gmtime(ts_ms / 1000.0))
+
+
+def _sanitize_key(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", value).strip("_")
+    return cleaned or "Unknown"
+
+
+def _default_summary() -> dict:
+    return {
+        "count": 0,
+        "bandSums": {key: 0.0 for key in BAND_KEYS},
+        "stateCounts": {},
+        "stateLabels": {},
+        "firstAt": None,
+        "lastAt": None,
+        "updatedAt": None,
+    }
+
+
+def _load_day_summary(client: RtdbClient, uid: str, day_key: str) -> dict:
+    summary = _default_summary()
+    try:
+        payload = client.get(f"history/{uid}/days/{day_key}/summary")
+    except Exception as exc:
+        logger.warning("RTDB summary read failed: %s", exc)
+        return summary
+    if not isinstance(payload, dict):
+        return summary
+    count = payload.get("count")
+    if isinstance(count, (int, float)):
+        summary["count"] = int(count)
+    band_sums = payload.get("bandSums")
+    if isinstance(band_sums, dict):
+        for key in BAND_KEYS:
+            value = band_sums.get(key)
+            if isinstance(value, (int, float)):
+                summary["bandSums"][key] = float(value)
+    state_counts = payload.get("stateCounts")
+    if isinstance(state_counts, dict):
+        summary["stateCounts"] = {
+            str(k): int(v)
+            for k, v in state_counts.items()
+            if isinstance(v, (int, float))
+        }
+    state_labels = payload.get("stateLabels")
+    if isinstance(state_labels, dict):
+        summary["stateLabels"] = {
+            str(k): str(v)
+            for k, v in state_labels.items()
+            if isinstance(v, str)
+        }
+    for key in ("firstAt", "lastAt", "updatedAt"):
+        value = payload.get(key)
+        if isinstance(value, (int, float)):
+            summary[key] = int(value)
+    return summary
+
+
+def _update_summary(summary: dict, bands: dict, state_label: str, ts_ms: int) -> dict:
+    summary["count"] = int(summary.get("count", 0)) + 1
+    band_sums = summary.get("bandSums") or {key: 0.0 for key in BAND_KEYS}
+    for key in BAND_KEYS:
+        band_sums[key] = float(band_sums.get(key, 0.0)) + float(bands.get(key, 0.0))
+    summary["bandSums"] = band_sums
+
+    state_key = _sanitize_key(state_label)
+    state_counts = summary.get("stateCounts") or {}
+    state_counts[state_key] = int(state_counts.get(state_key, 0)) + 1
+    summary["stateCounts"] = state_counts
+
+    state_labels = summary.get("stateLabels") or {}
+    state_labels[state_key] = state_label
+    summary["stateLabels"] = state_labels
+
+    if summary.get("firstAt") is None:
+        summary["firstAt"] = ts_ms
+    summary["lastAt"] = ts_ms
+    summary["updatedAt"] = ts_ms
+    return summary
 
 class FcmV1Client:
     def __init__(self, service_account_path: str, project_id: Optional[str] = None) -> None:
@@ -270,6 +361,26 @@ def _send_legacy_fcm_notification(
             logger.warning("FCM legacy send failed: %s", exc)
 
 
+def _write_alert(client: RtdbClient, uid: Optional[str], alert_type: str, title: str, body: str) -> None:
+    if not uid:
+        return
+    ts_ms = int(time.time() * 1000)
+    alert_id = f"{ts_ms}_{int(time.time_ns() % 1000000):06d}"
+    payload = {
+        alert_id: {
+            "type": alert_type,
+            "title": title,
+            "body": body,
+            "source": "bridge",
+            "createdAt": ts_ms,
+        }
+    }
+    try:
+        client.patch(f"users/{uid}/alerts", payload)
+    except Exception as exc:
+        logger.warning("RTDB alert write failed: %s", exc)
+
+
 def _notify_schedule(
     client: RtdbClient,
     fcm_client: Optional[FcmV1Client],
@@ -280,9 +391,9 @@ def _notify_schedule(
 ):
     if action not in {"calibrate", "stop"}:
         return
-    tokens = _fetch_user_tokens(client, uid)
-    if not tokens:
+    if not uid:
         return
+    tokens = _fetch_user_tokens(client, uid)
     if action == "calibrate":
         title = "Scheduled session start"
         body = "Your scheduled session is starting. Calibration is ready."
@@ -299,10 +410,12 @@ def _notify_schedule(
             "scheduledAt": scheduled_at or 0,
             "targetUid": uid or "",
         }
-    if fcm_client is not None:
-        fcm_client.send(tokens, title, body, data)
-    else:
-        _send_legacy_fcm_notification(server_key, tokens, title, body, data)
+    if tokens:
+        if fcm_client is not None:
+            fcm_client.send(tokens, title, body, data)
+        else:
+            _send_legacy_fcm_notification(server_key, tokens, title, body, data)
+    _write_alert(client, uid, data["action"], title, body)
 
 
 def compute_channel_quality(
@@ -485,6 +598,14 @@ def main() -> None:
             except Exception as exc:
                 logger.warning("Failed to init FCM v1 client: %s", exc)
 
+    history_interval_seconds = _as_float(
+        os.environ.get("EEG_HISTORY_SECONDS"),
+        session_cfg.get("HistorySeconds", 5.0),
+    )
+    history_retention_days = int(
+        _as_float(os.environ.get("EEG_HISTORY_DAYS"), session_cfg.get("HistoryDays", 90))
+    )
+
     serial_port = _as_str(os.environ.get("EEG_SERIAL_PORT"))
     mac_address = _as_str(os.environ.get("EEG_BLE_MAC"))
 
@@ -563,6 +684,10 @@ def main() -> None:
         last_command_check = 0.0
         streaming = False
         desired_command = "stop"
+        active_uid = None
+        last_history_upload = 0.0
+        last_retention_day = {}
+        summary_cache = {}
 
         while True:
             now = time.monotonic()
@@ -581,6 +706,9 @@ def main() -> None:
                             desired_command = command.strip().lower()
                         else:
                             desired_command = "stop"
+                        requested_by = cmd_payload.get("requestedBy")
+                        if isinstance(requested_by, str) and requested_by.strip():
+                            active_uid = requested_by.strip()
                     else:
                         desired_command = "stop"
 
@@ -664,6 +792,8 @@ def main() -> None:
                     stop_at = None
                     start_by = None
                     stop_by = None
+                    start_by_email = None
+                    stop_by_email = None
                     if isinstance(schedule_payload, dict):
                         raw_start = schedule_payload.get("startAt")
                         raw_stop = schedule_payload.get("stopAt")
@@ -673,6 +803,8 @@ def main() -> None:
                             stop_at = int(raw_stop)
                         start_by = _as_str(schedule_payload.get("startBy"))
                         stop_by = _as_str(schedule_payload.get("stopBy"))
+                        start_by_email = _as_str(schedule_payload.get("startByEmail"))
+                        stop_by_email = _as_str(schedule_payload.get("stopByEmail"))
                     now_ms = int(time.time() * 1000)
                     schedule_action = None
                     schedule_notify_uid = None
@@ -709,16 +841,25 @@ def main() -> None:
                     if schedule_action:
                         desired_command = schedule_action
                         try:
+                            session_patch = {
+                                "command": schedule_action,
+                                "requestedAt": now_ms,
+                                "source": "schedule",
+                            }
+                            if schedule_notify_uid:
+                                session_patch["requestedBy"] = schedule_notify_uid
+                                if schedule_action == "calibrate" and start_by_email:
+                                    session_patch["requestedByEmail"] = start_by_email
+                                elif schedule_action == "stop" and stop_by_email:
+                                    session_patch["requestedByEmail"] = stop_by_email
                             client.patch(
                                 "control/session",
-                                {
-                                    "command": schedule_action,
-                                    "requestedAt": now_ms,
-                                    "source": "schedule",
-                                },
+                                session_patch,
                             )
                         except Exception as exc:
                             logger.warning("RTDB schedule command failed: %s", exc)
+                        if schedule_action == "calibrate" and schedule_notify_uid:
+                            active_uid = schedule_notify_uid
                         _notify_schedule(
                             client,
                             fcm_client,
@@ -845,6 +986,63 @@ def main() -> None:
             if desired_command:
                 session_payload["command"] = desired_command
             payload["session"] = session_payload
+
+            if (
+                active_uid
+                and history_interval_seconds > 0
+                and now - last_history_upload >= history_interval_seconds
+            ):
+                ts_ms = int(time.time() * 1000)
+                day_key = _day_key_for_ms(ts_ms)
+                sample_payload = {
+                    "ts": ts_ms,
+                    "phase": session_status,
+                    "bands": {k: round(float(v), 6) for k, v in bands_avg.items()},
+                    "state": state,
+                }
+                try:
+                    client.patch(
+                        f"history/{active_uid}/days/{day_key}/samples/{ts_ms}",
+                        sample_payload,
+                    )
+                except Exception as exc:
+                    logger.warning("RTDB history write failed: %s", exc)
+
+                cache_key = (active_uid, day_key)
+                summary = summary_cache.get(cache_key)
+                if summary is None:
+                    summary = _load_day_summary(client, active_uid, day_key)
+                    summary_cache[cache_key] = summary
+                summary = _update_summary(summary, bands_avg, state, ts_ms)
+                summary_cache[cache_key] = summary
+                try:
+                    client.patch(
+                        f"history/{active_uid}/days/{day_key}/summary",
+                        {
+                            "count": summary["count"],
+                            "bandSums": summary["bandSums"],
+                            "stateCounts": summary["stateCounts"],
+                            "stateLabels": summary["stateLabels"],
+                            "firstAt": summary["firstAt"],
+                            "lastAt": summary["lastAt"],
+                            "updatedAt": summary["updatedAt"],
+                        },
+                    )
+                except Exception as exc:
+                    logger.warning("RTDB summary write failed: %s", exc)
+
+                last_history_upload = now
+
+                if history_retention_days > 0:
+                    cutoff_ms = ts_ms - (history_retention_days * 24 * 60 * 60 * 1000)
+                    cutoff_day = _day_key_for_ms(cutoff_ms)
+                    last_day = last_retention_day.get(active_uid)
+                    if last_day != cutoff_day:
+                        try:
+                            client.delete(f"history/{active_uid}/days/{cutoff_day}")
+                        except Exception as exc:
+                            logger.warning("RTDB history cleanup failed: %s", exc)
+                        last_retention_day[active_uid] = cutoff_day
 
             try:
                 client.patch("live", payload)

@@ -3,6 +3,8 @@ import 'package:firebase_database/firebase_database.dart';
 
 import '../routes.dart';
 import 'app_navigator.dart';
+import 'alert_service.dart';
+import 'local_database.dart';
 
 class SessionCommands {
   static final DatabaseReference _sessionRef =
@@ -35,6 +37,18 @@ class SessionCommands {
       if (user != null) 'requestedBy': user.uid,
       if (user?.email != null) 'requestedByEmail': user?.email,
     });
+    if (user != null) {
+      try {
+        await LocalDatabase.instance.insertActuatorActivity(
+          uid: user.uid,
+          ts: DateTime.now().millisecondsSinceEpoch,
+          action: command,
+          source: source,
+        );
+      } catch (_) {
+        // Best-effort local log.
+      }
+    }
   }
 
   static Future<void> startSession({
@@ -49,6 +63,18 @@ class SessionCommands {
 
   static Future<void> stopSession({String source = 'app'}) async {
     await sendCommand('stop', source: source);
+    if (source != 'schedule') {
+      try {
+        await AlertService.logAlert(
+          type: 'session_stop',
+          title: 'Session stopped',
+          body: 'Streaming has been stopped.',
+          source: source,
+        );
+      } catch (_) {
+        // Best-effort alert log.
+      }
+    }
   }
 
   static void openCalibration({

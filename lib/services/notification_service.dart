@@ -6,6 +6,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 import 'session_commands.dart';
+import 'local_database.dart';
 
 class NotificationService {
   NotificationService._();
@@ -18,6 +19,7 @@ class NotificationService {
   String? _activeUid;
   String? _activeToken;
   String? _activeTokenKey;
+  bool _notificationsEnabled = true;
   bool _initialized = false;
 
   Future<void> initialize() async {
@@ -62,6 +64,11 @@ class NotificationService {
         .ref('users/$uid/notificationTokens/$tokenKey');
   }
 
+  DatabaseReference _prefRef(String uid) {
+    return FirebaseDatabase.instance
+        .ref('users/$uid/preferences/notificationsEnabled');
+  }
+
   void _cacheToken(String token) {
     _activeToken = token;
     _activeTokenKey = _encodeToken(token);
@@ -71,16 +78,26 @@ class NotificationService {
     if (user == null) {
       await _removeToken();
       _activeUid = null;
+      _notificationsEnabled = true;
       return;
     }
     if (_activeUid != null && _activeUid != user.uid) {
       await _removeToken();
     }
     _activeUid = user.uid;
-    await _registerToken();
+    _notificationsEnabled = await _readPreference(user.uid);
+    await _messaging.setAutoInitEnabled(_notificationsEnabled);
+    if (_notificationsEnabled) {
+      await _registerToken();
+    } else {
+      await _removeToken();
+    }
   }
 
   void _handleTokenRefresh(String token) {
+    if (!_notificationsEnabled) {
+      return;
+    }
     final oldKey = _activeTokenKey;
     _cacheToken(token);
     if (_activeUid != null &&
@@ -92,8 +109,20 @@ class NotificationService {
   }
 
   Future<void> _registerToken() async {
+    if (!_notificationsEnabled) {
+      return;
+    }
     final uid = _activeUid ?? FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null || _activeToken == null || _activeTokenKey == null) {
+    if (uid == null) {
+      return;
+    }
+    if (_activeToken == null) {
+      final token = await _messaging.getToken();
+      if (token != null) {
+        _cacheToken(token);
+      }
+    }
+    if (_activeToken == null || _activeTokenKey == null) {
       return;
     }
     try {
@@ -117,6 +146,66 @@ class NotificationService {
     }
   }
 
+  Future<bool> _readPreference(String uid) async {
+    try {
+      final snapshot = await _prefRef(uid).get();
+      final value = snapshot.value;
+      if (value is bool) {
+        return value;
+      }
+      if (value is num) {
+        return value != 0;
+      }
+    } catch (_) {
+      // Default to enabled.
+    }
+    return true;
+  }
+
+  Future<bool> getNotificationsEnabled() async {
+    final uid = _activeUid ?? FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) {
+      return _notificationsEnabled;
+    }
+    _notificationsEnabled = await _readPreference(uid);
+    return _notificationsEnabled;
+  }
+
+  Future<bool> setNotificationsEnabled(bool enabled) async {
+    final uid = _activeUid ?? FirebaseAuth.instance.currentUser?.uid;
+    _notificationsEnabled = enabled;
+    await _messaging.setAutoInitEnabled(enabled);
+    if (enabled) {
+      final settings =
+          await _messaging.requestPermission(alert: true, badge: true, sound: true);
+      final allowed = settings.authorizationStatus ==
+              AuthorizationStatus.authorized ||
+          settings.authorizationStatus == AuthorizationStatus.provisional;
+      if (!allowed) {
+        _notificationsEnabled = false;
+      } else {
+        await _registerToken();
+      }
+    } else {
+      await _removeToken();
+      try {
+        await _messaging.deleteToken();
+      } catch (_) {
+        // Best-effort.
+      }
+      _activeToken = null;
+      _activeTokenKey = null;
+    }
+    if (uid != null) {
+      try {
+        await _prefRef(uid).set(_notificationsEnabled);
+      } catch (_) {
+        // Best-effort.
+      }
+    }
+    return _notificationsEnabled;
+  }
+
   Future<void> _handleMessage(RemoteMessage message) async {
     final action = message.data['action'];
     if (action is! String || action.isEmpty) {
@@ -132,12 +221,32 @@ class NotificationService {
     }
     if (action == 'schedule_start') {
       try {
+        if (currentUid != null) {
+          await LocalDatabase.instance.insertAlert(
+            uid: currentUid,
+            ts: DateTime.now().millisecondsSinceEpoch,
+            type: 'schedule_start',
+            title: 'Scheduled session start',
+            body: 'Your scheduled session is starting. Calibration is ready.',
+            source: 'push',
+          );
+        }
         await SessionCommands.startSession(source: 'schedule');
       } catch (_) {
         // Best-effort scheduled start.
       }
     } else if (action == 'schedule_stop') {
       try {
+        if (currentUid != null) {
+          await LocalDatabase.instance.insertAlert(
+            uid: currentUid,
+            ts: DateTime.now().millisecondsSinceEpoch,
+            type: 'schedule_stop',
+            title: 'Scheduled session stop',
+            body: 'Your scheduled session has been stopped.',
+            source: 'push',
+          );
+        }
         await SessionCommands.stopSession(source: 'schedule');
       } catch (_) {
         // Best-effort scheduled stop.

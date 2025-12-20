@@ -1,123 +1,92 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
 import '../custom_widgets/scaffold.dart';
+import '../providers/local_data_provider.dart';
 
-enum AlertSeverity { info, warning, critical }
-
-class AlertsScreen extends StatefulWidget {
+class AlertsScreen extends StatelessWidget {
   const AlertsScreen({super.key});
 
-  @override
-  State<AlertsScreen> createState() => _AlertsScreenState();
-}
+  String _formatTimestamp(int value) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(value).toLocal();
+    final yyyy = dt.year.toString().padLeft(4, '0');
+    final mm = dt.month.toString().padLeft(2, '0');
+    final dd = dt.day.toString().padLeft(2, '0');
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$yyyy-$mm-$dd $hh:$min';
+  }
 
-class _AlertsScreenState extends State<AlertsScreen> {
-  AlertSeverity? _filter; // null = show all
-
-  // Mock notification list
-  final List<Map<String, dynamic>> _alerts = [
-    {
-      'severity': AlertSeverity.critical,
-      'message': 'EEG signal lost',
-      'time': '21:45',
-      'ack': false,
-    },
-    {
-      'severity': AlertSeverity.warning,
-      'message': 'High impedance detected on Fp1',
-      'time': '21:30',
-      'ack': true,
-    },
-    {
-      'severity': AlertSeverity.info,
-      'message': 'Session started',
-      'time': '21:00',
-      'ack': true,
-    },
-  ];
-
-  Color _severityColor(AlertSeverity s) {
-    switch (s) {
-      case AlertSeverity.critical:
-        return Colors.red;
-      case AlertSeverity.warning:
-        return Colors.orange;
-      case AlertSeverity.info:
-        return Colors.blue;
+  IconData _iconForType(String type) {
+    switch (type) {
+      case 'session_start':
+        return Icons.play_circle_fill;
+      case 'session_stop':
+        return Icons.stop_circle;
+      case 'schedule_start':
+        return Icons.schedule;
+      case 'schedule_stop':
+        return Icons.schedule_send;
+      default:
+        return Icons.notifications;
     }
   }
 
-  String _severityLabel(AlertSeverity s) {
-    switch (s) {
-      case AlertSeverity.critical:
-        return 'Critical';
-      case AlertSeverity.warning:
-        return 'Warning';
-      case AlertSeverity.info:
-        return 'Info';
+  Color _colorForType(BuildContext context, String type) {
+    switch (type) {
+      case 'session_start':
+        return Colors.green;
+      case 'session_stop':
+        return Colors.red;
+      case 'schedule_start':
+        return Colors.blue;
+      case 'schedule_stop':
+        return Colors.orange;
+      default:
+        return Theme.of(context).colorScheme.primary;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final filtered = _filter == null
-        ? _alerts
-        : _alerts.where((a) => a['severity'] == _filter).toList();
-
     return AppScaffold(
       title: 'Alerts & Notifications',
       currentIndex: 4,
-      body: Column(
-        children: [
-          // 🔎 Severity filter
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: DropdownButton<AlertSeverity?>(
-              value: _filter,
-              hint: const Text('Filter by severity'),
-              isExpanded: true,
-              items: const [
-                DropdownMenuItem(value: null, child: Text('All')),
-                DropdownMenuItem(
-                    value: AlertSeverity.info, child: Text('Info')),
-                DropdownMenuItem(
-                    value: AlertSeverity.warning, child: Text('Warning')),
-                DropdownMenuItem(
-                    value: AlertSeverity.critical, child: Text('Critical')),
-              ],
-              onChanged: (val) => setState(() => _filter = val),
-            ),
-          ),
-
-          // 📜 Notification history
-          Expanded(
-            child: ListView.builder(
-              itemCount: filtered.length,
-              itemBuilder: (context, index) {
-                final alert = filtered[index];
-                final severity = alert['severity'] as AlertSeverity;
-                return Card(
-                  child: ListTile(
-                    leading: Icon(Icons.notification_important,
-                        color: _severityColor(severity)),
-                    title: Text(alert['message']),
-                    subtitle: Text(
-                        '${_severityLabel(severity)} • ${alert['time']}'),
-                    trailing: alert['ack']
-                        ? const Icon(Icons.check, color: Colors.green)
-                        : TextButton(
-                      onPressed: () {
-                        setState(() {
-                          alert['ack'] = true;
-                        });
-                      },
-                      child: const Text('Acknowledge'),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Consumer<LocalDataProvider>(
+          builder: (context, provider, _) {
+            if (!provider.hasUser) {
+              return const Center(child: Text('Sign in to view alerts.'));
+            }
+            if (provider.alertsLoading) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (provider.alerts.isEmpty) {
+              return const Center(child: Text('No notifications yet.'));
+            }
+            return RefreshIndicator(
+              onRefresh: provider.refreshAlerts,
+              child: ListView(
+                children: provider.alerts.map((alert) {
+                  final time = _formatTimestamp(alert.timestamp);
+                  final icon = _iconForType(alert.type);
+                  final color = _colorForType(context, alert.type);
+                  final subtitle =
+                      alert.body.isEmpty ? time : '${alert.body}\n$time';
+                  return Card(
+                    child: ListTile(
+                      leading: Icon(icon, color: color),
+                      title: Text(alert.title),
+                      subtitle: Text(subtitle),
+                      isThreeLine: alert.body.isNotEmpty,
                     ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
+                  );
+                }).toList(),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

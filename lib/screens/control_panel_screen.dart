@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:provider/provider.dart';
 import '../custom_widgets/scaffold.dart';
 import '../services/session_commands.dart';
+import '../providers/local_data_provider.dart';
 
 class ControlPanelScreen extends StatefulWidget {
   const ControlPanelScreen({super.key});
@@ -148,6 +150,13 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
       if (!isStart) 'stopByEmail': user?.email,
       'requestedAt': ServerValue.timestamp,
     });
+    await context.read<LocalDataProvider>().logScheduleTask(
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+      startAt: isStart ? scheduled.millisecondsSinceEpoch : null,
+      stopAt: isStart ? null : scheduled.millisecondsSinceEpoch,
+      status: isStart ? 'scheduled_start' : 'scheduled_stop',
+      source: 'control_panel',
+    );
     await _logHistory(isStart ? 'schedule_start' : 'schedule_stop', {
       isStart ? 'startAt' : 'stopAt': scheduled.millisecondsSinceEpoch,
       if (user != null) 'requestedBy': user.uid,
@@ -180,6 +189,11 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
         'stopByEmail': null,
         'requestedAt': ServerValue.timestamp,
       });
+      await context.read<LocalDataProvider>().logScheduleTask(
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+        status: 'schedule_cleared',
+        source: 'control_panel',
+      );
       await _logHistory('schedule_clear', {});
     } catch (_) {
       // Best-effort.

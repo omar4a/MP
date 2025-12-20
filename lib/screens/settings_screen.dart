@@ -2,43 +2,187 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../custom_widgets/scaffold.dart';
 import '../routes.dart';
+import '../services/notification_service.dart';
+import '../services/speech_service.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
   @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _alertsEnabled = true;
+  bool _alertsLoading = false;
+  bool _ttsEnabled = false;
+  bool _speechEnabled = false;
+  bool _ttsLoading = false;
+  bool _speechLoading = false;
+  String _device = 'Unicorn Hybrid Black';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadNotificationPreference();
+    _loadSpeechPreferences();
+  }
+
+  Future<void> _loadNotificationPreference() async {
+    final enabled =
+        await NotificationService.instance.getNotificationsEnabled();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _alertsEnabled = enabled);
+  }
+
+  Future<void> _toggleNotifications(bool value) async {
+    setState(() => _alertsLoading = true);
+    final enabled =
+        await NotificationService.instance.setNotificationsEnabled(value);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _alertsEnabled = enabled;
+      _alertsLoading = false;
+    });
+    if (value && !enabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Notifications are disabled in system settings.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _loadSpeechPreferences() async {
+    final ttsEnabled = await SpeechService.instance.getTtsEnabled();
+    final speechEnabled =
+        await SpeechService.instance.getSpeechCommandsEnabled();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _ttsEnabled = ttsEnabled;
+      _speechEnabled = speechEnabled;
+    });
+  }
+
+  Future<void> _toggleTts(bool value) async {
+    setState(() => _ttsLoading = true);
+    final enabled = await SpeechService.instance.setTtsEnabled(value);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _ttsEnabled = enabled;
+      _ttsLoading = false;
+    });
+  }
+
+  Future<void> _toggleSpeechCommands(bool value) async {
+    setState(() => _speechLoading = true);
+    final enabled =
+        await SpeechService.instance.setSpeechCommandsEnabled(value);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _speechEnabled = enabled;
+      _speechLoading = false;
+    });
+    if (value && !enabled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Speech recognition is unavailable or permission denied.'),
+        ),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser;
+    final name = (user?.displayName ?? '').trim();
+    final email = (user?.email ?? '').trim();
+    final theme = Theme.of(context);
+
     return AppScaffold(
       title: 'Settings',
       currentIndex: 5,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('Profile'),
+          Text('Profile', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
-          const TextField(decoration: InputDecoration(labelText: 'Name')),
-          const SizedBox(height: 12),
-          const TextField(decoration: InputDecoration(labelText: 'Email')),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.person),
+                  title: Text(name.isEmpty ? 'Not set' : name),
+                  subtitle: const Text('Name'),
+                ),
+                const Divider(height: 0),
+                ListTile(
+                  leading: const Icon(Icons.email),
+                  title: Text(email.isEmpty ? 'Not set' : email),
+                  subtitle: const Text('Email'),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 20),
-          const Text('Notifications'),
+          Text('Notifications', style: theme.textTheme.titleMedium),
           SwitchListTile(
             title: const Text('Enable session alerts'),
-            value: true,
-            onChanged: (_) {},
+            value: _alertsEnabled,
+            onChanged: _alertsLoading ? null : _toggleNotifications,
           ),
           const SizedBox(height: 20),
-          const Text('Thresholds'),
+          Text('Accessibility', style: theme.textTheme.titleMedium),
+          SwitchListTile(
+            title: const Text('Text to speech'),
+            subtitle: const Text('Speak status updates and mental state.'),
+            value: _ttsEnabled,
+            onChanged: _ttsLoading ? null : _toggleTts,
+          ),
+          SwitchListTile(
+            title: const Text('Speech commands'),
+            subtitle: const Text('Control sessions by voice.'),
+            value: _speechEnabled,
+            onChanged: _speechLoading ? null : _toggleSpeechCommands,
+          ),
+          const SizedBox(height: 20),
+          Text('EEG Device', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 8),
           DropdownButtonFormField<String>(
-            value: 'Moderate',
+            value: _device,
             items: const [
-              DropdownMenuItem(value: 'Low', child: Text('Low')),
-              DropdownMenuItem(value: 'Moderate', child: Text('Moderate')),
-              DropdownMenuItem(value: 'High', child: Text('High')),
+              DropdownMenuItem(
+                value: 'Unicorn Hybrid Black',
+                child: Text('Unicorn Hybrid Black'),
+              ),
+              DropdownMenuItem(
+                value: 'Emotiv Epoc',
+                child: Text('Emotiv Epoc'),
+              ),
+              DropdownMenuItem(
+                value: 'Neurable Headphones',
+                child: Text('Neurable Headphones'),
+              ),
             ],
-            onChanged: (_) {},
+            onChanged: (value) {
+              if (value == null) {
+                return;
+              }
+              setState(() => _device = value);
+            },
           ),
           const SizedBox(height: 20),
-          const Text('System Calibration'),
+          Text('System Calibration', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           OutlinedButton.icon(
             onPressed: () => Navigator.pushNamed(

@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
+import '../services/alert_service.dart';
+import '../services/local_database.dart';
 
 class CalibrationStep {
   final String keyName;
@@ -233,6 +236,33 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
     }
     final command = _startSessionFlow ? 'start' : _resumeCommand;
     await _sendSessionCommand(command);
+    if (command == 'start') {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) {
+        try {
+          await LocalDatabase.instance.insertActuatorActivity(
+            uid: uid,
+            ts: DateTime.now().millisecondsSinceEpoch,
+            action: 'start',
+            source: _commandSource,
+          );
+        } catch (_) {
+          // Best-effort local log.
+        }
+      }
+    }
+    if (_startSessionFlow) {
+      try {
+        await AlertService.logAlert(
+          type: 'session_start',
+          title: 'Session started',
+          body: 'Calibration complete. Streaming is live.',
+          source: _commandSource,
+        );
+      } catch (_) {
+        // Best-effort alert log.
+      }
+    }
     if (!mounted) {
       return;
     }

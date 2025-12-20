@@ -1,17 +1,33 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:provider/provider.dart';
 import 'routes.dart';
 import 'theme.dart';
 import 'firebase_options.dart';
 import 'services/app_navigator.dart';
 import 'services/notification_service.dart';
+import 'services/speech_service.dart';
+import 'providers/local_data_provider.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
-  runApp(const EEGApp());
+  runApp(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(
+          create: (_) {
+            final provider = LocalDataProvider();
+            provider.initialize();
+            return provider;
+          },
+        ),
+      ],
+      child: const EEGApp(),
+    ),
+  );
 }
 
 class EEGApp extends StatefulWidget {
@@ -26,6 +42,7 @@ class _EEGAppState extends State<EEGApp> {
   void initState() {
     super.initState();
     NotificationService.instance.initialize();
+    SpeechService.instance.initialize();
   }
 
   @override
