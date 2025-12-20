@@ -7,7 +7,6 @@ import 'screens/dashboard_screen.dart';
 import 'screens/eeg_monitor_screen.dart';
 import 'screens/control_panel_screen.dart';
 import 'screens/calibration_screen.dart';
-import 'screens/neurofeedback_screen.dart';
 import 'screens/analytics_screen.dart';
 import 'screens/alerts_screen.dart';
 import 'screens/settings_screen.dart';
@@ -21,7 +20,6 @@ class Routes {
   static const eegMonitor = '/eeg-monitor';
   static const controlPanel = '/control-panel';
   static const calibration = '/calibration';
-  static const neurofeedback = '/neurofeedback';
   static const analytics = '/analytics';
   static const settings = '/settings';
   static const alerts = '/alerts';
@@ -35,7 +33,6 @@ class Routes {
     eegMonitor: (context) => const EEGMonitorScreen(),
     controlPanel: (context) => const ControlPanelScreen(),
     calibration: (context) => const CalibrationScreen(),
-    neurofeedback: (context) => const NeurofeedbackScreen(),
     analytics: (context) => const AnalyticsScreen(),
     settings: (context) => const SettingsScreen(),
     alerts: (context) => const AlertsScreen()

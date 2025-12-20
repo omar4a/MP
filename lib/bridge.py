@@ -11,6 +11,8 @@ It publishes results to the Realtime Database under /live.
 Configuration (env or appsettings.json):
 - EEG_DB_URL (or Firebase.DatabaseUrl)
 - EEG_DB_AUTH (or Firebase.AuthToken)
+- EEG_FCM_SERVICE_ACCOUNT (or Firebase.FcmServiceAccountPath)
+- EEG_FCM_SERVER_KEY (or Firebase.FcmServerKey) [legacy fallback]
 - EEG_SERIAL_PORT
 - EEG_BLE_MAC
 - EEG_WINDOW_SECONDS (default 1.0)
@@ -23,8 +25,9 @@ Configuration (env or appsettings.json):
 - EEG_BRIDGE_VERBOSE=1 enables logging
 
 Control channel:
-- RTDB path /control/session with {command: "start"} or {command: "stop"}
+- RTDB path /control/session with {command: "start" | "stop" | "calibrate"}
 - RTDB path /control/calibration with {stage: "eyes_closed|relaxed|focused", status: "running|complete"}
+- RTDB path /control/schedule with {startAt, stopAt, startBy, stopBy} epoch ms timestamps
 """
 
 import json
@@ -51,7 +54,33 @@ try:
 except Exception:
     raise
 
+GOOGLE_AUTH_TRANSPORT = None
+try:
+    from google.oauth2 import service_account
+    try:
+        from google.auth.transport.requests import Request as GoogleAuthRequest
+        GOOGLE_AUTH_TRANSPORT = "requests"
+    except Exception as exc:
+        try:
+            from google.auth.transport.urllib3 import Request as GoogleAuthRequest
+            GOOGLE_AUTH_TRANSPORT = "urllib3"
+        except Exception as exc2:
+            raise RuntimeError(
+                "google-auth transport import failed "
+                f"(requests error: {exc}; urllib3 error: {exc2})"
+            )
+    GOOGLE_AUTH_AVAILABLE = True
+    GOOGLE_AUTH_ERROR = None
+except Exception as exc:
+    service_account = None
+    GoogleAuthRequest = None
+    GOOGLE_AUTH_AVAILABLE = False
+    GOOGLE_AUTH_ERROR = exc
+
 DEFAULT_DB_URL = "https://eegapp-bc3fa-default-rtdb.firebaseio.com"
+FCM_LEGACY_ENDPOINT = "https://fcm.googleapis.com/fcm/send"
+FCM_V1_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+FCM_V1_ENDPOINT = "https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
 
 logger = logging.getLogger("eeg_bridge")
 
@@ -112,6 +141,168 @@ class RtdbClient:
         if not data:
             return None
         return json.loads(data.decode("utf-8"))
+
+
+def _load_fcm_service_account_path(firebase_cfg: dict) -> Optional[str]:
+    path = (
+        os.environ.get("EEG_FCM_SERVICE_ACCOUNT")
+        or os.environ.get("EEG_FCM_SERVICE_ACCOUNT_PATH")
+        or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+    )
+    if not path and isinstance(firebase_cfg, dict):
+        path = (
+            firebase_cfg.get("FcmServiceAccountPath")
+            or firebase_cfg.get("FcmServiceAccount")
+            or firebase_cfg.get("ServiceAccountPath")
+        )
+    if not path:
+        return None
+    return str(Path(path).expanduser())
+
+
+def _load_fcm_server_key(firebase_cfg: dict) -> Optional[str]:
+    key = os.environ.get("EEG_FCM_SERVER_KEY") or os.environ.get("FCM_SERVER_KEY")
+    if key:
+        return _as_str(key)
+    if isinstance(firebase_cfg, dict):
+        key = firebase_cfg.get("FcmServerKey") or firebase_cfg.get("FCMServerKey")
+    return _as_str(key)
+
+
+class FcmV1Client:
+    def __init__(self, service_account_path: str, project_id: Optional[str] = None) -> None:
+        if not GOOGLE_AUTH_AVAILABLE:
+            raise RuntimeError("google-auth is required for FCM v1.")
+        self._credentials = service_account.Credentials.from_service_account_file(
+            service_account_path,
+            scopes=[FCM_V1_SCOPE],
+        )
+        self.project_id = project_id or self._credentials.project_id
+        if not self.project_id:
+            raise ValueError("FCM v1 requires project_id from service account.")
+        self._auth_request = GoogleAuthRequest()
+
+    def _access_token(self) -> Optional[str]:
+        if not self._credentials.valid:
+            self._credentials.refresh(self._auth_request)
+        return self._credentials.token
+
+    def send(self, tokens, title: str, body: str, data: dict) -> None:
+        if not tokens:
+            return
+        access_token = self._access_token()
+        if not access_token:
+            return
+        url = FCM_V1_ENDPOINT.format(project_id=self.project_id)
+        payload_data = {str(key): str(value) for key, value in data.items()}
+        for token in tokens:
+            message = {
+                "token": token,
+                "notification": {"title": title, "body": body},
+                "data": payload_data,
+                "android": {"priority": "HIGH"},
+            }
+            request = Request(
+                url,
+                data=json.dumps({"message": message}).encode("utf-8"),
+                method="POST",
+            )
+            request.add_header("Authorization", f"Bearer {access_token}")
+            request.add_header("Content-Type", "application/json; charset=utf-8")
+            try:
+                with urlopen(request, timeout=5) as response:
+                    response.read()
+            except Exception as exc:
+                logger.warning("FCM v1 send failed: %s", exc)
+
+
+def _chunk_tokens(tokens, size=500):
+    for idx in range(0, len(tokens), size):
+        yield tokens[idx : idx + size]
+
+
+def _fetch_user_tokens(client: RtdbClient, uid: Optional[str]):
+    if not uid:
+        return []
+    try:
+        payload = client.get(f"users/{uid}/notificationTokens")
+    except Exception as exc:
+        logger.warning("RTDB token read failed: %s", exc)
+        return []
+    if not isinstance(payload, dict):
+        return []
+    tokens = []
+    for entry in payload.values():
+        if isinstance(entry, dict):
+            token = entry.get("token")
+            if isinstance(token, str) and token.strip():
+                tokens.append(token.strip())
+    return list(dict.fromkeys(tokens))
+
+
+def _send_legacy_fcm_notification(
+    server_key: Optional[str], tokens, title: str, body: str, data: dict
+):
+    if not server_key or not tokens:
+        return
+    headers = {
+        "Authorization": f"key={server_key}",
+        "Content-Type": "application/json",
+    }
+    payload_data = {str(key): str(value) for key, value in data.items()}
+    for batch in _chunk_tokens(tokens):
+        payload = {
+            "registration_ids": batch,
+            "priority": "high",
+            "notification": {"title": title, "body": body},
+            "data": payload_data,
+        }
+        request = Request(
+            FCM_LEGACY_ENDPOINT,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        try:
+            with urlopen(request, timeout=5) as response:
+                response.read()
+        except Exception as exc:
+            logger.warning("FCM legacy send failed: %s", exc)
+
+
+def _notify_schedule(
+    client: RtdbClient,
+    fcm_client: Optional[FcmV1Client],
+    server_key: Optional[str],
+    action: str,
+    uid: Optional[str],
+    scheduled_at: Optional[int],
+):
+    if action not in {"calibrate", "stop"}:
+        return
+    tokens = _fetch_user_tokens(client, uid)
+    if not tokens:
+        return
+    if action == "calibrate":
+        title = "Scheduled session start"
+        body = "Your scheduled session is starting. Calibration is ready."
+        data = {
+            "action": "schedule_start",
+            "scheduledAt": scheduled_at or 0,
+            "targetUid": uid or "",
+        }
+    else:
+        title = "Scheduled session stop"
+        body = "Your scheduled session has been stopped."
+        data = {
+            "action": "schedule_stop",
+            "scheduledAt": scheduled_at or 0,
+            "targetUid": uid or "",
+        }
+    if fcm_client is not None:
+        fcm_client.send(tokens, title, body, data)
+    else:
+        _send_legacy_fcm_notification(server_key, tokens, title, body, data)
 
 
 def compute_channel_quality(
@@ -269,6 +460,30 @@ def main() -> None:
         or DEFAULT_DB_URL
     )
     auth_token = os.environ.get("EEG_DB_AUTH") or firebase_cfg.get("AuthToken")
+    fcm_server_key = _load_fcm_server_key(firebase_cfg)
+    fcm_service_account_path = _load_fcm_service_account_path(firebase_cfg)
+    fcm_project_id = None
+    if isinstance(firebase_cfg, dict):
+        fcm_project_id = firebase_cfg.get("ProjectId") or firebase_cfg.get("projectId")
+
+    fcm_client = None
+    if fcm_service_account_path:
+        if not GOOGLE_AUTH_AVAILABLE:
+            logger.warning(
+                "FCM v1 requires google-auth + requests/urllib3; install with %s -m pip install google-auth[requests] (import error: %s)",
+                sys.executable,
+                GOOGLE_AUTH_ERROR,
+            )
+        elif not Path(fcm_service_account_path).exists():
+            logger.warning("FCM service account not found: %s", fcm_service_account_path)
+        else:
+            try:
+                fcm_client = FcmV1Client(
+                    fcm_service_account_path,
+                    project_id=fcm_project_id,
+                )
+            except Exception as exc:
+                logger.warning("Failed to init FCM v1 client: %s", exc)
 
     serial_port = _as_str(os.environ.get("EEG_SERIAL_PORT"))
     mac_address = _as_str(os.environ.get("EEG_BLE_MAC"))
@@ -436,9 +651,85 @@ def main() -> None:
                                 except Exception as exc:
                                     logger.warning("RTDB calibration update failed: %s", exc)
                     last_calibration_state = calibration_state.copy()
+
+                schedule_read_ok = False
+                try:
+                    schedule_payload = client.get("control/schedule")
+                    schedule_read_ok = True
+                except Exception as exc:
+                    logger.warning("RTDB schedule read failed: %s", exc)
+                    schedule_payload = None
+                if schedule_read_ok:
+                    start_at = None
+                    stop_at = None
+                    start_by = None
+                    stop_by = None
+                    if isinstance(schedule_payload, dict):
+                        raw_start = schedule_payload.get("startAt")
+                        raw_stop = schedule_payload.get("stopAt")
+                        if isinstance(raw_start, (int, float)):
+                            start_at = int(raw_start)
+                        if isinstance(raw_stop, (int, float)):
+                            stop_at = int(raw_stop)
+                        start_by = _as_str(schedule_payload.get("startBy"))
+                        stop_by = _as_str(schedule_payload.get("stopBy"))
+                    now_ms = int(time.time() * 1000)
+                    schedule_action = None
+                    schedule_notify_uid = None
+                    schedule_notify_time = None
+                    schedule_update = {}
+                    if stop_at is not None and now_ms >= stop_at:
+                        if streaming:
+                            schedule_action = "stop"
+                            schedule_notify_uid = stop_by
+                            schedule_notify_time = stop_at
+                        schedule_update["stopAt"] = None
+                        schedule_update["stopBy"] = None
+                        schedule_update["stopHandledAt"] = now_ms
+                        if start_at is not None and now_ms >= start_at:
+                            schedule_update["startAt"] = None
+                            schedule_update["startBy"] = None
+                            schedule_update["startHandledAt"] = now_ms
+                    elif start_at is not None and now_ms >= start_at:
+                        if not streaming:
+                            schedule_action = "calibrate"
+                            schedule_notify_uid = start_by
+                            schedule_notify_time = start_at
+                        schedule_update["startAt"] = None
+                        schedule_update["startBy"] = None
+                        schedule_update["startHandledAt"] = now_ms
+
+                    if schedule_update:
+                        schedule_update["updatedAt"] = now_ms
+                        try:
+                            client.patch("control/schedule", schedule_update)
+                        except Exception as exc:
+                            logger.warning("RTDB schedule update failed: %s", exc)
+
+                    if schedule_action:
+                        desired_command = schedule_action
+                        try:
+                            client.patch(
+                                "control/session",
+                                {
+                                    "command": schedule_action,
+                                    "requestedAt": now_ms,
+                                    "source": "schedule",
+                                },
+                            )
+                        except Exception as exc:
+                            logger.warning("RTDB schedule command failed: %s", exc)
+                        _notify_schedule(
+                            client,
+                            fcm_client,
+                            fcm_server_key,
+                            schedule_action,
+                            schedule_notify_uid,
+                            schedule_notify_time,
+                        )
                 last_command_check = now
 
-            should_stream = desired_command == "start"
+            should_stream = desired_command in {"start", "calibrate"}
             if should_stream and not streaming:
                 try:
                     board.start_stream()
@@ -549,7 +840,8 @@ def main() -> None:
                 "bands": {k: round(float(v), 6) for k, v in bands_avg.items()},
                 "state": {"label": state},
             }
-            session_payload = {"status": "running"}
+            session_status = "calibrating" if desired_command == "calibrate" else "running"
+            session_payload = {"status": session_status}
             if desired_command:
                 session_payload["command"] = desired_command
             payload["session"] = session_payload

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../custom_widgets/scaffold.dart';
+import '../routes.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -34,6 +36,34 @@ class SettingsScreen extends StatelessWidget {
               DropdownMenuItem(value: 'High', child: Text('High')),
             ],
             onChanged: (_) {},
+          ),
+          const SizedBox(height: 20),
+          const Text('System Calibration'),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.pushNamed(
+              context,
+              Routes.calibration,
+              arguments: {'mode': 'recalibrate'},
+            ),
+            icon: const Icon(Icons.tune),
+            label: const Text('Run Calibration'),
+          ),
+          const SizedBox(height: 24),
+          ElevatedButton.icon(
+            onPressed: () async {
+              await FirebaseAuth.instance.signOut();
+              if (!context.mounted) {
+                return;
+              }
+              Navigator.pushNamedAndRemoveUntil(
+                context,
+                Routes.login,
+                (route) => false,
+              );
+            },
+            icon: const Icon(Icons.logout),
+            label: const Text('Sign Out'),
           ),
         ],
       ),

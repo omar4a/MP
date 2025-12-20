@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../routes.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -19,7 +20,12 @@ class _SplashScreenState extends State<SplashScreen>
       setState(() => _opacity = 1.0);
     });
     Future.delayed(const Duration(seconds: 2), () {
-      Navigator.pushReplacementNamed(context, Routes.login);
+      if (!mounted) {
+        return;
+      }
+      final user = FirebaseAuth.instance.currentUser;
+      final target = user == null ? Routes.login : Routes.dashboard;
+      Navigator.pushReplacementNamed(context, target);
     });
   }
 
@@ -37,6 +43,11 @@ class _SplashScreenState extends State<SplashScreen>
               const SizedBox(height: 16),
               Text('Mind Metric',
                   style: Theme.of(context).textTheme.headlineMedium),
+              const SizedBox(height: 16),
+              const SizedBox(
+                width: 120,
+                child: LinearProgressIndicator(),
+              ),
             ],
           ),
         ),
