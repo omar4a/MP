@@ -9,6 +9,18 @@ import 'package:speech_to_text/speech_recognition_result.dart';
 
 import 'session_commands.dart';
 
+enum SpeechCommandType {
+  none,
+  speechMode,
+  enableSpeechCommands,
+  disableSpeechCommands,
+  enableTts,
+  disableTts,
+  startSession,
+  stopSession,
+  recalibrate,
+}
+
 class SpeechService {
   SpeechService._();
 
@@ -17,7 +29,6 @@ class SpeechService {
   final FlutterTts _tts = FlutterTts();
   final SpeechToText _speech = SpeechToText();
   StreamSubscription<User?>? _authSub;
-  Timer? _listenRestart;
 
   bool _initialized = false;
   bool _ttsEnabled = false;
@@ -34,15 +45,11 @@ class SpeechService {
   int _lastStateSpokenMs = 0;
   int _lastSensorSpokenMs = 0;
   int _lastCommandMs = 0;
-  int _lastListenStartMs = 0;
 
   static const int _statusCooldownMs = 3000;
   static const int _stateCooldownMs = 5000;
   static const int _sensorCooldownMs = 4000;
   static const int _commandCooldownMs = 1500;
-  static const int _minListenWindowMs = 6000;
-  static const int _restartDelayMs = 2000;
-  static const int _restartBackoffMs = 6000;
 
   Future<void> initialize() async {
     if (_initialized) {
@@ -60,12 +67,12 @@ class SpeechService {
 
   void dispose() {
     _authSub?.cancel();
-    _listenRestart?.cancel();
   }
 
   bool get ttsEnabled => _ttsEnabled;
   bool get speechCommandsEnabled => _speechEnabled;
   bool get speechCommandsAvailable => _speechAvailable;
+  bool get isListening => _listening;
 
   Future<void> _initTts() async {
     await _tts.setLanguage('en-US');
@@ -97,11 +104,7 @@ class SpeechService {
     }
     _ttsEnabled = await _readPref(user.uid, 'ttsEnabled', false);
     _speechEnabled = await _readPref(user.uid, 'speechCommandsEnabled', false);
-    if (_speechEnabled) {
-      await _startListening();
-    } else {
-      await _stopListening();
-    }
+    await _stopListening();
   }
 
   DatabaseReference _prefRef(String uid, String key) {
@@ -181,12 +184,11 @@ class SpeechService {
         _speechEnabled = false;
       } else {
         _speechEnabled = true;
-        await _startListening();
       }
     } else {
       _speechEnabled = false;
-      await _stopListening();
     }
+    await _stopListening();
     if (uid != null) {
       await _writePref(uid, 'speechCommandsEnabled', _speechEnabled);
     }
@@ -221,11 +223,10 @@ class SpeechService {
       return;
     }
     try {
-      _lastListenStartMs = DateTime.now().millisecondsSinceEpoch;
       await _speech.listen(
         onResult: _handleSpeechResult,
-        listenFor: const Duration(minutes: 2),
-        pauseFor: const Duration(seconds: 10),
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 2),
         partialResults: true,
         listenMode: ListenMode.confirmation,
       );
@@ -247,26 +248,6 @@ class SpeechService {
     _listening = false;
   }
 
-  void _resumeListening() {
-    if (!_speechEnabled || _speaking) {
-      return;
-    }
-    _scheduleListenRestart();
-  }
-
-  void _scheduleListenRestart() {
-    _listenRestart?.cancel();
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final elapsed = nowMs - _lastListenStartMs;
-    final delayMs =
-        elapsed < _minListenWindowMs ? _restartBackoffMs : _restartDelayMs;
-    _listenRestart = Timer(Duration(milliseconds: delayMs), () {
-      if (_speechEnabled && !_speaking) {
-        _startListening();
-      }
-    });
-  }
-
   void _onSpeechStatus(String status) {
     if (status == 'listening') {
       _listening = true;
@@ -274,21 +255,18 @@ class SpeechService {
     }
     if (status == 'notListening' || status == 'done') {
       _listening = false;
-      if (_speechEnabled && !_speaking) {
-        _scheduleListenRestart();
-      }
     }
   }
 
   void _onSpeechError(SpeechRecognitionError error) {
     _listening = false;
-    if (_speechEnabled && !_speaking) {
-      _scheduleListenRestart();
-    }
   }
 
   Future<void> speak(String text, {bool interrupt = true}) async {
     if (!_ttsEnabled) {
+      return;
+    }
+    if (_listening) {
       return;
     }
     final message = text.trim();
@@ -463,7 +441,70 @@ class SpeechService {
     unawaited(_processCommand(text));
   }
 
-  bool _containsAny(String text, List<String> phrases) {
+  static SpeechCommandType parseCommand(String text) {
+    final normalized = text.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      return SpeechCommandType.none;
+    }
+    if (_containsAnyText(normalized, ['speech mode'])) {
+      return SpeechCommandType.speechMode;
+    }
+    if (_containsAnyText(normalized, [
+      'enable speech commands',
+      'speech commands on',
+      'voice commands on',
+    ])) {
+      return SpeechCommandType.enableSpeechCommands;
+    }
+    if (_containsAnyText(normalized, [
+      'disable speech commands',
+      'speech commands off',
+      'voice commands off',
+      'stop listening',
+    ])) {
+      return SpeechCommandType.disableSpeechCommands;
+    }
+    if (_containsAnyText(normalized, [
+      'enable tts',
+      'speech on',
+      'turn on speech',
+      'voice on',
+    ])) {
+      return SpeechCommandType.enableTts;
+    }
+    if (_containsAnyText(normalized, [
+      'disable tts',
+      'speech off',
+      'turn off speech',
+      'mute speech',
+    ])) {
+      return SpeechCommandType.disableTts;
+    }
+    if (_containsAnyText(normalized, [
+      'start session',
+      'begin session',
+      'start streaming',
+    ])) {
+      return SpeechCommandType.startSession;
+    }
+    if (_containsAnyText(normalized, [
+      'stop session',
+      'stop streaming',
+    ])) {
+      return SpeechCommandType.stopSession;
+    }
+    if (_containsAnyText(normalized, [
+      'recalibrate',
+      're-calibrate',
+      'start calibration',
+      'calibrate',
+    ])) {
+      return SpeechCommandType.recalibrate;
+    }
+    return SpeechCommandType.none;
+  }
+
+  static bool _containsAnyText(String text, List<String> phrases) {
     for (final phrase in phrases) {
       if (text.contains(phrase)) {
         return true;
@@ -481,79 +522,68 @@ class SpeechService {
       return;
     }
     _lastCommandMs = nowMs;
+    switch (parseCommand(text)) {
+      case SpeechCommandType.speechMode:
+        await setTtsEnabled(true);
+        await setSpeechCommandsEnabled(true);
+        await speak('Speech mode enabled.');
+        return;
+      case SpeechCommandType.enableSpeechCommands:
+        final enabled = await setSpeechCommandsEnabled(true);
+        if (enabled) {
+          await speak('Speech commands enabled.');
+        }
+        return;
+      case SpeechCommandType.disableSpeechCommands:
+        await speak('Speech commands disabled.');
+        await setSpeechCommandsEnabled(false);
+        return;
+      case SpeechCommandType.enableTts:
+        await setTtsEnabled(true);
+        await speak('Speech output enabled.');
+        return;
+      case SpeechCommandType.disableTts:
+        await speak('Speech output disabled.');
+        await setTtsEnabled(false);
+        return;
+      case SpeechCommandType.startSession:
+        await SessionCommands.startSession(source: 'voice');
+        unawaited(speak('Starting session. Calibration will begin.'));
+        return;
+      case SpeechCommandType.stopSession:
+        await SessionCommands.stopSession(source: 'voice');
+        unawaited(speak('Stopping session.'));
+        return;
+      case SpeechCommandType.recalibrate:
+        SessionCommands.openCalibration(mode: 'recalibrate', source: 'voice');
+        unawaited(speak('Recalibration starting.'));
+        return;
+      case SpeechCommandType.none:
+        return;
+    }
+  }
 
-    if (_containsAny(text, ['speech mode'])) {
-      await setTtsEnabled(true);
-      await setSpeechCommandsEnabled(true);
-      await speak('Speech mode enabled.');
-      return;
+  Future<bool> startPushToTalk() async {
+    if (!_speechEnabled) {
+      return false;
     }
-    if (_containsAny(text, [
-      'enable speech commands',
-      'speech commands on',
-      'voice commands on',
-    ])) {
-      final enabled = await setSpeechCommandsEnabled(true);
-      if (enabled) {
-        await speak('Speech commands enabled.');
+    if (_speaking) {
+      try {
+        await _tts.stop();
+      } catch (_) {
+        // Best-effort stop.
       }
-      return;
+      _speaking = false;
     }
-    if (_containsAny(text, [
-      'disable speech commands',
-      'speech commands off',
-      'voice commands off',
-      'stop listening',
-    ])) {
-      await speak('Speech commands disabled.');
-      await setSpeechCommandsEnabled(false);
-      return;
+    final available = await _ensureSpeechAvailable();
+    if (!available) {
+      return false;
     }
-    if (_containsAny(text, [
-      'enable tts',
-      'speech on',
-      'turn on speech',
-      'voice on',
-    ])) {
-      await setTtsEnabled(true);
-      await speak('Speech output enabled.');
-      return;
-    }
-    if (_containsAny(text, [
-      'disable tts',
-      'speech off',
-      'turn off speech',
-      'mute speech',
-    ])) {
-      await speak('Speech output disabled.');
-      await setTtsEnabled(false);
-      return;
-    }
-    if (_containsAny(text, [
-      'start session',
-      'begin session',
-      'start streaming',
-    ])) {
-      await SessionCommands.startSession(source: 'voice');
-      unawaited(speak('Starting session. Calibration will begin.'));
-      return;
-    }
-    if (_containsAny(text, [
-      'stop session',
-      'stop streaming',
-    ])) {
-      await SessionCommands.stopSession(source: 'voice');
-      unawaited(speak('Stopping session.'));
-      return;
-    }
-    if (_containsAny(text, [
-      'recalibrate',
-      're-calibrate',
-      'start calibration',
-      'calibrate',
-    ])) {
-      SessionCommands.openCalibration(mode: 'recalibrate', source: 'voice');
-      unawaited(speak('Recalibration starting.'));
-    }
+    await _startListening();
+    return _listening;
+  }
+
+  Future<void> stopPushToTalk() async {
+    await _stopListening();
   }
 }

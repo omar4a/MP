@@ -31,7 +31,9 @@ Future<void> main() async {
 }
 
 class EEGApp extends StatefulWidget {
-  const EEGApp({super.key});
+  const EEGApp({super.key, this.initializeServices = true});
+
+  final bool initializeServices;
 
   @override
   State<EEGApp> createState() => _EEGAppState();
@@ -41,8 +43,10 @@ class _EEGAppState extends State<EEGApp> {
   @override
   void initState() {
     super.initState();
-    NotificationService.instance.initialize();
-    SpeechService.instance.initialize();
+    if (widget.initializeServices) {
+      NotificationService.instance.initialize();
+      SpeechService.instance.initialize();
+    }
   }
 
   @override

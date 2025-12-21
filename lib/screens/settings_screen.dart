@@ -19,6 +19,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _speechEnabled = false;
   bool _ttsLoading = false;
   bool _speechLoading = false;
+  bool _pushToTalkActive = false;
   String _device = 'Unicorn Hybrid Black';
 
   @override
@@ -92,6 +93,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {
       _speechEnabled = enabled;
       _speechLoading = false;
+      if (!enabled) {
+        _pushToTalkActive = false;
+      }
     });
     if (value && !enabled) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -100,6 +104,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _startPushToTalk() async {
+    if (_speechLoading || !_speechEnabled) {
+      return;
+    }
+    setState(() => _pushToTalkActive = true);
+    final started = await SpeechService.instance.startPushToTalk();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _pushToTalkActive = started);
+    if (!started) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Speech recognition is unavailable or permission denied.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _stopPushToTalk() async {
+    await SpeechService.instance.stopPushToTalk();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _pushToTalkActive = false);
   }
 
   @override
@@ -154,6 +185,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
             subtitle: const Text('Control sessions by voice.'),
             value: _speechEnabled,
             onChanged: _speechLoading ? null : _toggleSpeechCommands,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Push to Talk',
+            style: theme.textTheme.titleSmall,
+          ),
+          const SizedBox(height: 6),
+          GestureDetector(
+            onTapDown: (_) => _startPushToTalk(),
+            onTapUp: (_) => _stopPushToTalk(),
+            onTapCancel: _stopPushToTalk,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              height: 52,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: !_speechEnabled
+                    ? theme.disabledColor.withOpacity(0.2)
+                    : (_pushToTalkActive
+                        ? theme.colorScheme.secondary
+                        : theme.colorScheme.primary),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _speechEnabled
+                    ? (_pushToTalkActive ? 'Listening...' : 'Hold to Speak')
+                    : 'Enable Speech Commands to Talk',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: !_speechEnabled
+                      ? theme.colorScheme.onSurface.withOpacity(0.6)
+                      : (_pushToTalkActive
+                          ? theme.colorScheme.onSecondary
+                          : theme.colorScheme.onPrimary),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           ),
           const SizedBox(height: 20),
           Text('EEG Device', style: theme.textTheme.titleMedium),
