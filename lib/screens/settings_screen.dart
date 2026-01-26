@@ -142,7 +142,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return AppScaffold(
       title: 'Settings',
-      currentIndex: 5,
+      currentIndex: 6,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

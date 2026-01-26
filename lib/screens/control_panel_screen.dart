@@ -280,7 +280,7 @@ class _ControlPanelScreenState extends State<ControlPanelScreen> {
 
     return AppScaffold(
       title: 'Control Panel',
-      currentIndex: 2,
+      currentIndex: 3,
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

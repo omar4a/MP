@@ -51,7 +51,7 @@ class AlertsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return AppScaffold(
       title: 'Alerts & Notifications',
-      currentIndex: 4,
+      currentIndex: 5,
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Consumer<LocalDataProvider>(

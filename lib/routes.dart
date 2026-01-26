@@ -10,6 +10,7 @@ import 'screens/calibration_screen.dart';
 import 'screens/analytics_screen.dart';
 import 'screens/alerts_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/data_screen.dart';
 
 class Routes {
   static const splash = '/';
@@ -23,6 +24,7 @@ class Routes {
   static const analytics = '/analytics';
   static const settings = '/settings';
   static const alerts = '/alerts';
+  static const data = '/data';
 
   static Map<String, WidgetBuilder> get map => {
     splash: (context) => const SplashScreen(),
@@ -35,6 +37,7 @@ class Routes {
     calibration: (context) => const CalibrationScreen(),
     analytics: (context) => const AnalyticsScreen(),
     settings: (context) => const SettingsScreen(),
-    alerts: (context) => const AlertsScreen()
+    alerts: (context) => const AlertsScreen(),
+    data: (context) => const DataScreen(),
   };
 }

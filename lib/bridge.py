@@ -24,6 +24,10 @@ Configuration (env or appsettings.json):
 - EEG_MAINS_HZ (default 50)
 - EEG_CONTACT_RATIO (default 0.85)
 - EEG_FLATLINE_RATIO (default 0.05)
+- EEG_WS_HOST (default 0.0.0.0)
+- EEG_WS_PORT (default 8765)
+- EEG_WS_DOWNSAMPLE (default 4)
+- EEG_WS_ENABLED=0 disables websocket streaming
 - EEG_BRIDGE_VERBOSE=1 enables logging
 
 Control channel:
@@ -32,11 +36,13 @@ Control channel:
 - RTDB path /control/schedule with {startAt, stopAt, startBy, stopBy} epoch ms timestamps
 """
 
+import asyncio
 import json
 import logging
 import os
 import re
 import sys
+import threading
 import time
 from collections import Counter, deque
 from pathlib import Path
@@ -56,6 +62,23 @@ try:
     from brainflow.data_filter import DataFilter
 except Exception:
     raise
+
+# Import EEG processing module
+try:
+    from eeg_processing import EEGProcessor
+    EEG_PROCESSOR_AVAILABLE = True
+except ImportError:
+    EEGProcessor = None
+    EEG_PROCESSOR_AVAILABLE = False
+
+try:
+    import websockets
+    WEBSOCKETS_AVAILABLE = True
+    WEBSOCKETS_ERROR = None
+except Exception as exc:
+    websockets = None
+    WEBSOCKETS_AVAILABLE = False
+    WEBSOCKETS_ERROR = exc
 
 GOOGLE_AUTH_TRANSPORT = None
 try:
@@ -150,6 +173,96 @@ class RtdbClient:
         request = Request(self._url(path), method="DELETE")
         with urlopen(request, timeout=self.timeout) as response:
             response.read()
+
+
+class WsBroadcaster:
+    def __init__(self, host: str, port: int) -> None:
+        self.host = host
+        self.port = port
+        self._loop = None
+        self._thread = None
+        self._ready = threading.Event()
+        self._clients = set()
+
+    async def _handler(self, websocket, _path=None) -> None:
+        self._clients.add(websocket)
+        try:
+            async for _ in websocket:
+                pass
+        except Exception:
+            pass
+        finally:
+            self._clients.discard(websocket)
+
+    async def _serve(self) -> None:
+        async with websockets.serve(
+            self._handler,
+            self.host,
+            self.port,
+            ping_interval=20,
+            ping_timeout=20,
+            max_size=2**20,
+        ):
+            self._ready.set()
+            await asyncio.Future()
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="eeg_ws",
+            daemon=True,
+        )
+        self._thread.start()
+        self._ready.wait(timeout=2.0)
+
+    def _run_loop(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._serve())
+        finally:
+            self._loop.close()
+
+    def broadcast(self, payload: dict) -> None:
+        if self._loop is None:
+            return
+        try:
+            message = json.dumps(payload)
+        except Exception:
+            return
+        asyncio.run_coroutine_threadsafe(self._broadcast(message), self._loop)
+
+    async def _broadcast(self, message: str) -> None:
+        if not self._clients:
+            return
+        stale = []
+        for client in list(self._clients):
+            try:
+                await client.send(message)
+            except Exception:
+                stale.append(client)
+        for client in stale:
+            self._clients.discard(client)
+
+
+def _downsample_values(values, factor: int):
+    if factor <= 1:
+        return values
+    return values[::factor]
+
+
+def _build_ws_samples(window, eeg_channels, downsample: int):
+    samples = []
+    for ch in eeg_channels:
+        try:
+            series = window[ch]
+        except Exception:
+            series = []
+        series = _downsample_values(series, downsample)
+        samples.append([round(float(val), 6) for val in series])
+    return samples
 
 
 def _load_fcm_service_account_path(firebase_cfg: dict) -> Optional[str]:
@@ -566,6 +679,7 @@ def main() -> None:
     settings = _load_settings()
     firebase_cfg = settings.get("Firebase", {}) if isinstance(settings, dict) else {}
     session_cfg = settings.get("Session", {}) if isinstance(settings, dict) else {}
+    ws_cfg = settings.get("WebSocket", {}) if isinstance(settings, dict) else {}
 
     database_url = (
         os.environ.get("EEG_DB_URL")
@@ -632,6 +746,48 @@ def main() -> None:
     contact_ratio = _as_float(os.environ.get("EEG_CONTACT_RATIO"), 0.85)
     flatline_ratio = _as_float(os.environ.get("EEG_FLATLINE_RATIO"), 0.05)
 
+    channel_labels = None
+    raw_labels = session_cfg.get("ChannelLabels") if isinstance(session_cfg, dict) else None
+    if isinstance(raw_labels, list):
+        labels = []
+        for label in raw_labels:
+            if isinstance(label, str) and label.strip():
+                labels.append(label.strip())
+            elif label is not None:
+                labels.append(str(label))
+        if labels:
+            channel_labels = labels
+
+    ws_enabled_raw = os.environ.get("EEG_WS_ENABLED")
+    if ws_enabled_raw is None and isinstance(ws_cfg, dict):
+        ws_enabled_raw = ws_cfg.get("Enabled")
+    ws_enabled = True
+    if ws_enabled_raw is not None:
+        ws_enabled = str(ws_enabled_raw).strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+    ws_host = _as_str(os.environ.get("EEG_WS_HOST"))
+    if not ws_host and isinstance(ws_cfg, dict):
+        ws_host = _as_str(ws_cfg.get("Host"))
+    ws_host = ws_host or "0.0.0.0"
+    ws_port = int(
+        _as_float(
+            os.environ.get("EEG_WS_PORT"),
+            ws_cfg.get("Port", 8765) if isinstance(ws_cfg, dict) else 8765,
+        )
+    )
+    ws_downsample = int(
+        _as_float(
+            os.environ.get("EEG_WS_DOWNSAMPLE"),
+            ws_cfg.get("Downsample", 4) if isinstance(ws_cfg, dict) else 4,
+        )
+    )
+    if ws_downsample < 1:
+        ws_downsample = 1
+
     params = BrainFlowInputParams()
     if serial_port:
         params.serial_port = serial_port
@@ -643,6 +799,13 @@ def main() -> None:
     session_prepared = False
     streaming = False
     client = RtdbClient(database_url, auth_token)
+    ws_broadcaster = None
+    if ws_enabled:
+        if WEBSOCKETS_AVAILABLE:
+            ws_broadcaster = WsBroadcaster(ws_host, ws_port)
+            ws_broadcaster.start()
+        else:
+            logger.warning("WebSocket disabled (websockets import failed: %s).", WEBSOCKETS_ERROR)
 
     try:
         board.prepare_session()
@@ -650,6 +813,10 @@ def main() -> None:
 
         eeg_channels = BoardShim.get_eeg_channels(board_id)
         sample_rate = BoardShim.get_sampling_rate(board_id)
+        try:
+            resistance_channels = BoardShim.get_resistance_channels(board_id)
+        except Exception:
+            resistance_channels = []
         window_size = max(1, int(sample_rate * max(0.2, window_seconds)))
 
         baseline_rms = None
@@ -677,6 +844,25 @@ def main() -> None:
         calibration_rms_samples = {}
         calibration_profiles = {}
         calibration_rms_profiles = {}
+
+        # Initialize EEG processor for multi-pipeline processing
+        eeg_processor = None
+        if EEG_PROCESSOR_AVAILABLE:
+            try:
+                eeg_processor = EEGProcessor(
+                    n_channels=len(eeg_channels),
+                    sample_rate=float(sample_rate),
+                    lowcut=1.0,
+                    highcut=45.0,
+                    notch_freq=mains_hz if mains_hz else 50.0,
+                    gedai_threshold_mode='auto',  # Balanced mode
+                )
+                logger.info("EEG processor initialized with GEDAI support")
+            except Exception as exc:
+                logger.warning("Failed to initialize EEG processor: %s", exc)
+                eeg_processor = None
+        else:
+            logger.info("EEG processor not available, using legacy filtering")
 
         state_history = deque(maxlen=5)
         last_upload = 0.0
@@ -903,6 +1089,21 @@ def main() -> None:
                         "electrodes": {},
                         "bands": {},
                     }
+                    if ws_broadcaster is not None:
+                        ws_payload = {
+                            "ts": int(time.time() * 1000),
+                            "status": "stopped",
+                            "sampleRate": sample_rate,
+                            "downsample": ws_downsample,
+                            "mainsHz": mains_hz or 50,
+                            "channels": list(range(1, len(eeg_channels) + 1)),
+                            "raw": [],
+                            "clean": [],
+                            "impedanceKOhm": [],
+                        }
+                        if channel_labels and len(channel_labels) >= len(eeg_channels):
+                            ws_payload["channelLabels"] = channel_labels[: len(eeg_channels)]
+                        ws_broadcaster.broadcast(ws_payload)
                     try:
                         client.patch("live", payload)
                     except Exception as exc:
@@ -929,6 +1130,21 @@ def main() -> None:
                 flatline_ratio=flatline_ratio,
             )
 
+            impedance_values = []
+            if resistance_channels:
+                for ch in resistance_channels:
+                    try:
+                        series = data[ch]
+                        if series is None or series.size == 0:
+                            val = -1.0
+                        else:
+                            val = float(np.nanmean(series))
+                            if not np.isfinite(val):
+                                val = -1.0
+                    except Exception:
+                        val = -1.0
+                    impedance_values.append(round(val, 3))
+
             electrodes_payload = {}
             for idx, (q, rms) in enumerate(zip(qualities, rms_vals), start=1):
                 electrodes_payload[f"eeg{idx}"] = {
@@ -936,21 +1152,43 @@ def main() -> None:
                     "rms": round(float(rms), 4),
                 }
 
-            good_chs = [eeg_channels[i] for i, q in enumerate(qualities) if q == "Good"]
-            if len(good_chs) >= 2:
-                window = np.array(data, copy=True)
-                window = window - np.mean(window, axis=1, keepdims=True)
+            # Extract EEG channels data
+            raw_window = np.array(data, copy=True)
+            eeg_data = raw_window[eeg_channels, :]
+
+            # Process through all pipelines (raw, standard, gedai)
+            if eeg_processor is not None:
+                processed = eeg_processor.process(eeg_data)
+                raw_eeg = processed['raw']
+                standard_eeg = processed['standard']
+                gedai_eeg = processed['gedai']
+                gedai_info = processed.get('gedai_info', {})
+            else:
+                # Fallback: manual filtering (original behavior)
+                raw_eeg = eeg_data.copy()
+                standard_eeg = eeg_data.copy()
+                standard_eeg = standard_eeg - np.mean(standard_eeg, axis=1, keepdims=True)
                 try:
-                    for ch in good_chs:
-                        arr = window[ch].astype(float).copy()
+                    for i, ch in enumerate(eeg_channels):
+                        arr = standard_eeg[i].astype(float).copy()
                         DataFilter.perform_bandpass(arr, sample_rate, 1.0, 45.0, 4, 0)
                         if mains_hz:
                             DataFilter.perform_bandstop(arr, sample_rate, mains_hz, 4)
-                        window[ch] = arr
+                        standard_eeg[i] = arr
                 except Exception:
                     pass
+                gedai_eeg = standard_eeg.copy()  # No GEDAI without processor
+                gedai_info = {}
+
+            # For band power calculation, use standard filtered data
+            clean_window = raw_window.copy()
+            for i, ch in enumerate(eeg_channels):
+                clean_window[ch] = standard_eeg[i]
+
+            good_chs = [eeg_channels[i] for i, q in enumerate(qualities) if q == "Good"]
+            if len(good_chs) >= 2:
                 bands_avg, _ = compute_band_powers(
-                    window,
+                    clean_window,
                     good_chs,
                     sample_rate,
                     apply_filter=False,
@@ -986,6 +1224,52 @@ def main() -> None:
             if desired_command:
                 session_payload["command"] = desired_command
             payload["session"] = session_payload
+
+            if ws_broadcaster is not None:
+                # Build samples for all three processing pipelines
+                def _build_processed_samples(processed_data, downsample: int):
+                    """Build downsampled samples from processed EEG data."""
+                    samples = []
+                    for ch_idx in range(processed_data.shape[0]):
+                        series = processed_data[ch_idx]
+                        series = _downsample_values(series, downsample)
+                        samples.append([round(float(val), 6) for val in series])
+                    return samples
+
+                ws_payload = {
+                    "ts": int(time.time() * 1000),
+                    "status": session_status,
+                    "sampleRate": sample_rate,
+                    "downsample": ws_downsample,
+                    "mainsHz": mains_hz or 50,
+                    "channels": list(range(1, len(eeg_channels) + 1)),
+                    # Three parallel streams for DATA screen
+                    "raw": _build_processed_samples(raw_eeg, ws_downsample),
+                    "standard": _build_processed_samples(standard_eeg, ws_downsample),
+                    "gedai": _build_processed_samples(gedai_eeg, ws_downsample),
+                    # Legacy field (keep for backward compatibility)
+                    "clean": _build_processed_samples(standard_eeg, ws_downsample),
+                    "impedanceKOhm": impedance_values,
+                }
+                # Add GEDAI processing info
+                if gedai_info:
+                    ws_payload["gedaiInfo"] = {
+                        "nArtifactComponents": gedai_info.get("n_artifact_components", 0),
+                        "nBrainComponents": gedai_info.get("n_brain_components", len(eeg_channels)),
+                        "threshold": gedai_info.get("threshold", 0.3),
+                        "thresholdMode": gedai_info.get("threshold_mode", "auto"),
+                        "isCalibrated": gedai_info.get("is_calibrated", False),
+                    }
+                    sensai = gedai_info.get("sensai")
+                    if sensai:
+                        ws_payload["gedaiInfo"]["sensai"] = {
+                            "signalSimilarity": round(sensai.get("signal_similarity", 0), 2),
+                            "noiseSimilarity": round(sensai.get("noise_similarity", 0), 2),
+                            "score": round(sensai.get("sensai_score", 0), 2),
+                        }
+                if channel_labels and len(channel_labels) >= len(eeg_channels):
+                    ws_payload["channelLabels"] = channel_labels[: len(eeg_channels)]
+                ws_broadcaster.broadcast(ws_payload)
 
             if (
                 active_uid

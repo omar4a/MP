@@ -419,7 +419,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     return AppScaffold(
       title: 'Analytics & History',
-      currentIndex: 3,
+      currentIndex: 4,
       body: RefreshIndicator(
         onRefresh: _loadSummaries,
         child: ListView(

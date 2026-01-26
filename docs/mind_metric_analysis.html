@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mind Metric - Comprehensive Analysis & Roadmap</title>
+    <style>
+        :root {
+            --primary: #6366f1;
+            --primary-dark: #4f46e5;
+            --success: #10b981;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+            --info: #3b82f6;
+            --gray-50: #f9fafb;
+            --gray-100: #f3f4f6;
+            --gray-200: #e5e7eb;
+            --gray-600: #4b5563;
+            --gray-800: #1f2937;
+            --gray-900: #111827;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6;
+            color: var(--gray-800);
+            background: white;
+            padding: 40px;
+            max-width: 1000px;
+            margin: 0 auto;
+        }
+
+        @media print {
+            body {
+                padding: 20px;
+                font-size: 11pt;
+            }
+            .page-break {
+                page-break-before: always;
+            }
+            h2 {
+                page-break-after: avoid;
+            }
+            table, pre {
+                page-break-inside: avoid;
+            }
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            color: var(--primary-dark);
+            margin-bottom: 0.5rem;
+            border-bottom: 4px solid var(--primary);
+            padding-bottom: 0.5rem;
+        }
+
+        .subtitle {
+            color: var(--gray-600);
+            font-size: 1rem;
+            margin-bottom: 2rem;
+        }
+
+        h2 {
+            font-size: 1.5rem;
+            color: var(--gray-900);
+            margin: 2rem 0 1rem 0;
+            padding: 0.5rem 0;
+            border-bottom: 2px solid var(--gray-200);
+        }
+
+        h3 {
+            font-size: 1.2rem;
+            color: var(--gray-800);
+            margin: 1.5rem 0 0.75rem 0;
+        }
+
+        h4 {
+            font-size: 1rem;
+            color: var(--gray-600);
+            margin: 1rem 0 0.5rem 0;
+        }
+
+        p {
+            margin-bottom: 1rem;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 1rem 0;
+            font-size: 0.9rem;
+        }
+
+        th, td {
+            border: 1px solid var(--gray-200);
+            padding: 0.6rem 0.8rem;
+            text-align: left;
+        }
+
+        th {
+            background: var(--gray-100);
+            font-weight: 600;
+            color: var(--gray-800);
+        }
+
+        tr:nth-child(even) {
+            background: var(--gray-50);
+        }
+
+        code {
+            background: var(--gray-100);
+            padding: 0.2rem 0.4rem;
+            border-radius: 4px;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-size: 0.85em;
+        }
+
+        pre {
+            background: var(--gray-900);
+            color: #e5e7eb;
+            padding: 1rem;
+            border-radius: 8px;
+            overflow-x: auto;
+            margin: 1rem 0;
+            font-size: 0.85rem;
+        }
+
+        pre code {
+            background: none;
+            padding: 0;
+            color: inherit;
+        }
+
+        .tag {
+            display: inline-block;
+            padding: 0.2rem 0.6rem;
+            border-radius: 4px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .tag-critical { background: #fef2f2; color: var(--danger); }
+        .tag-high { background: #fff7ed; color: var(--warning); }
+        .tag-medium { background: #fefce8; color: #ca8a04; }
+        .tag-low { background: #f0fdf4; color: var(--success); }
+        .tag-info { background: #eff6ff; color: var(--info); }
+
+        .scope-badge {
+            display: inline-block;
+            padding: 0.3rem 0.8rem;
+            border-radius: 20px;
+            font-weight: 600;
+            margin-right: 0.5rem;
+        }
+
+        .scope-small { background: #dcfce7; color: #166534; }
+        .scope-medium { background: #fef3c7; color: #92400e; }
+        .scope-large { background: #fee2e2; color: #991b1b; }
+
+        .toc {
+            background: var(--gray-50);
+            border: 1px solid var(--gray-200);
+            border-radius: 8px;
+            padding: 1.5rem;
+            margin: 1.5rem 0;
+        }
+
+        .toc h3 {
+            margin-top: 0;
+            color: var(--gray-800);
+        }
+
+        .toc ol {
+            margin: 0;
+            padding-left: 1.5rem;
+        }
+
+        .toc li {
+            margin: 0.4rem 0;
+        }
+
+        .toc a {
+            color: var(--primary);
+            text-decoration: none;
+        }
+
+        .toc a:hover {
+            text-decoration: underline;
+        }
+
+        .callout {
+            padding: 1rem;
+            border-radius: 8px;
+            margin: 1rem 0;
+            border-left: 4px solid;
+        }
+
+        .callout-info {
+            background: #eff6ff;
+            border-color: var(--info);
+        }
+
+        .callout-warning {
+            background: #fffbeb;
+            border-color: var(--warning);
+        }
+
+        .callout-success {
+            background: #f0fdf4;
+            border-color: var(--success);
+        }
+
+        .architecture-diagram {
+            background: var(--gray-50);
+            border: 1px solid var(--gray-200);
+            border-radius: 8px;
+            padding: 1rem;
+            font-family: monospace;
+            white-space: pre;
+            overflow-x: auto;
+            font-size: 0.8rem;
+            line-height: 1.4;
+        }
+
+        .section-divider {
+            border: none;
+            height: 2px;
+            background: linear-gradient(to right, var(--primary), var(--gray-200));
+            margin: 2rem 0;
+        }
+
+        ul {
+            margin: 0.5rem 0 1rem 1.5rem;
+        }
+
+        li {
+            margin: 0.3rem 0;
+        }
+
+        .footer {
+            margin-top: 3rem;
+            padding-top: 1rem;
+            border-top: 1px solid var(--gray-200);
+            color: var(--gray-600);
+            font-size: 0.85rem;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <h1>Mind Metric</h1>
+    <p class="subtitle">Comprehensive Analysis & Development Roadmap<br>
+    <strong>Generated:</strong> January 22, 2026 | <strong>Analysis by:</strong> Claude (Opus 4.5)</p>
+
+    <div class="toc">
+        <h3>Table of Contents</h3>
+        <ol>
+            <li><a href="#overview">Project Overview</a></li>
+            <li><a href="#architecture">Architecture Summary</a></li>
+            <li><a href="#capabilities">Current Capabilities</a></li>
+            <li><a href="#improvements">Improvements by Category</a></li>
+            <li><a href="#roadmap">Roadmap to Ultimate Goal</a></li>
+            <li><a href="#nextsteps">Recommended Next Steps</a></li>
+        </ol>
+    </div>
+
+    <hr class="section-divider">
+
+    <h2 id="overview">1. Project Overview</h2>
+
+    <p><strong>Mind Metric</strong> is a real-time EEG cognitive monitoring platform designed as a graduation project with the ultimate goal of building a neuro-platform powered by deep learning for cognitive workload and emotion recognition.</p>
+
+    <h3>Long-Term Vision</h3>
+    <ul>
+        <li><strong>Personal Cognitive Wellness Platform</strong> - Real-time monitoring and insights</li>
+        <li><strong>Social Media Application</strong> - "Connect with people who share your thoughts/feelings"</li>
+        <li><strong>B2B Employee Wellness</strong> - Enterprise cognitive health monitoring</li>
+        <li><strong>Research Platform</strong> - Data collection for neuroscience studies</li>
+    </ul>
+
+    <h3>Current Components</h3>
+    <table>
+        <tr>
+            <th>Component</th>
+            <th>Description</th>
+        </tr>
+        <tr>
+            <td><strong>Flutter Mobile App</strong></td>
+            <td>Android companion for real-time EEG visualization, calibration, analytics, and voice control</td>
+        </tr>
+        <tr>
+            <td><strong>Python Bridge</strong></td>
+            <td>BrainFlow-based EEG processor connecting Unicorn Hybrid Black to Firebase</td>
+        </tr>
+    </table>
+
+    <hr class="section-divider">
+
+    <h2 id="architecture">2. Architecture Summary</h2>
+
+    <h3>Technology Stack</h3>
+    <table>
+        <tr><th>Layer</th><th>Technology</th></tr>
+        <tr><td>Mobile Framework</td><td>Flutter (Dart 3.9.2)</td></tr>
+        <tr><td>State Management</td><td>Provider (ChangeNotifier)</td></tr>
+        <tr><td>Authentication</td><td>Firebase Auth</td></tr>
+        <tr><td>Real-time Database</td><td>Firebase Realtime Database</td></tr>
+        <tr><td>Local Storage</td><td>SQLite (sqflite)</td></tr>
+        <tr><td>Push Notifications</td><td>Firebase Cloud Messaging</td></tr>
+        <tr><td>Speech</td><td>flutter_tts + speech_to_text</td></tr>
+        <tr><td>Charts</td><td>fl_chart</td></tr>
+        <tr><td>EEG Hardware</td><td>Unicorn Hybrid Black</td></tr>
+        <tr><td>Signal Processing</td><td>BrainFlow (Python)</td></tr>
+    </table>
+
+    <h3>Data Flow Architecture</h3>
+    <div class="architecture-diagram">
++------------------+     +------------------+     +------------------+
+|   Unicorn EEG    |---->|  Python Bridge   |---->|  Firebase RTDB   |
+|     Headset      |     |   (BrainFlow)    |     |    /live node    |
++------------------+     +------------------+     +--------+---------+
+                               |                          |
+                               | WebSocket                | Real-time
+                               v                          v
+                        +------------------+     +------------------+
+                        |   EEG Monitor    |     |   Flutter App    |
+                        |    (Raw Data)    |     |   (Dashboard)    |
+                        +------------------+     +------------------+
+    </div>
+
+    <div class="page-break"></div>
+
+    <h2 id="capabilities">3. Current Capabilities</h2>
+
+    <h3>Flutter App Screens (11 Total)</h3>
+    <table>
+        <tr><th>Screen</th><th>Functionality</th></tr>
+        <tr><td>Splash</td><td>Animated logo, auth state check</td></tr>
+        <tr><td>Login/Register</td><td>Firebase email/password authentication</td></tr>
+        <tr><td>Password Recovery</td><td>Email-based reset flow</td></tr>
+        <tr><td>Dashboard</td><td>Real-time band powers, mental state, session control</td></tr>
+        <tr><td>EEG Monitor</td><td>WebSocket raw/clean waveforms, channel selection</td></tr>
+        <tr><td>Control Panel</td><td>Start/stop session, scheduling, command history</td></tr>
+        <tr><td>Calibration</td><td>3-step guided (Eyes Closed -> Relaxed -> Focused)</td></tr>
+        <tr><td>Analytics</td><td>7/30/90-day summaries, trends, CSV export</td></tr>
+        <tr><td>Alerts</td><td>Notification history</td></tr>
+        <tr><td>Settings</td><td>TTS, speech commands, push-to-talk</td></tr>
+    </table>
+
+    <h3>Mental State Classification (Current - Heuristic)</h3>
+    <div class="callout callout-warning">
+        <strong>Note:</strong> This is NOT machine learning - it's hardcoded thresholds based on band power ratios.
+    </div>
+    <pre><code>def infer_mental_state(avg_band_powers):
+    if gamma >= 0.40 and gamma > beta:
+        return "Creative/High Activity"
+    if theta >= 0.30 and theta > alpha and theta > beta:
+        return "Drowsy"
+    if beta >= 0.25 and beta > alpha:
+        return "Focused/Alert"
+    if alpha >= 0.30 and alpha > beta:
+        return "Relaxed/Meditation"
+    return "Neutral"</code></pre>
+
+    <hr class="section-divider">
+
+    <h2 id="improvements">4. Improvements by Category</h2>
+
+    <h3><span class="tag tag-critical">Critical</span> Architecture Issues</h3>
+    <table>
+        <tr><th>Issue</th><th>Description</th><th>Impact</th></tr>
+        <tr><td><strong>No real ML model</strong></td><td>Mental state uses hardcoded thresholds</td><td>Core limitation</td></tr>
+        <tr><td><strong>No emotion recognition</strong></td><td>Only cognitive states; no valence/arousal</td><td>Missing key feature</td></tr>
+        <tr><td><strong>Single-user architecture</strong></td><td>Firebase paths assume one active user</td><td>Scalability blocker</td></tr>
+        <tr><td><strong>No offline capability</strong></td><td>Requires constant internet</td><td>Poor UX</td></tr>
+        <tr><td><strong>Bridge not packaged</strong></td><td>Python runs separately</td><td>Deployment friction</td></tr>
+    </table>
+
+    <h3><span class="tag tag-high">High</span> Code Quality Issues</h3>
+    <table>
+        <tr><th>Issue</th><th>Location</th><th>Fix</th></tr>
+        <tr><td>Hardcoded Firebase config</td><td>firebase_options.dart</td><td>Environment variables</td></tr>
+        <tr><td>No environment separation</td><td>Entire project</td><td>Dev/staging/prod configs</td></tr>
+        <tr><td>Mixed concerns in screens</td><td>analytics_screen.dart</td><td>Repository pattern</td></tr>
+        <tr><td>Incomplete error handling</td><td>Multiple services</td><td>User-facing messages</td></tr>
+    </table>
+
+    <h3><span class="tag tag-medium">Medium</span> UX/UI Issues</h3>
+    <table>
+        <tr><th>Issue</th><th>Description</th></tr>
+        <tr><td>No onboarding flow</td><td>Users don't know how to set up headset</td></tr>
+        <tr><td>No dark mode</td><td>Only light theme available</td></tr>
+        <tr><td>Limited visualizations</td><td>No topography, spectrograms</td></tr>
+        <tr><td>No session history browsing</td><td>Can export but can't browse in-app</td></tr>
+    </table>
+
+    <h3><span class="tag tag-low">Low</span> Missing Features</h3>
+    <table>
+        <tr><th>Feature</th><th>Description</th></tr>
+        <tr><td>Session recordings</td><td>Can't replay past sessions</td></tr>
+        <tr><td>Baseline comparison</td><td>No "compare to your average"</td></tr>
+        <tr><td>Goal setting</td><td>No daily focus/relaxation targets</td></tr>
+        <tr><td>Social features</td><td>No sharing, leaderboards, community</td></tr>
+    </table>
+
+    <div class="page-break"></div>
+
+    <h2 id="roadmap">5. Roadmap to Ultimate Goal</h2>
+
+    <div class="callout callout-info">
+        <strong>Vision:</strong> Build a neuro-platform with a DL model that recognizes cognitive workload and emotion. Applications: personal wellness, social connection app, B2B employee wellness.
+    </div>
+
+    <h3><span class="scope-badge scope-small">SMALL</span> Scope (Days to 1-2 Weeks)</h3>
+    <table>
+        <tr><th>#</th><th>Task</th><th>Description</th><th>Effort</th></tr>
+        <tr><td>S1</td><td><strong>Data export for training</strong></td><td>Export raw EEG + labels as training dataset</td><td>2-3 days</td></tr>
+        <tr><td>S2</td><td><strong>Session labeling UI</strong></td><td>Let users tag sessions with custom labels</td><td>3-4 days</td></tr>
+        <tr><td>S3</td><td><strong>Baseline tracking</strong></td><td>Store calibration profiles for comparison</td><td>2-3 days</td></tr>
+        <tr><td>S4</td><td><strong>Pre-trained model integration</strong></td><td>Use EEGNet or similar classifier</td><td>3-5 days</td></tr>
+        <tr><td>S5</td><td><strong>Simple arousal/valence</strong></td><td>Alpha/Beta ratio -> arousal; frontal asymmetry -> valence</td><td>2-3 days</td></tr>
+        <tr><td>S6</td><td><strong>Data collection protocol</strong></td><td>Standardized tasks during calibration</td><td>2-3 days</td></tr>
+        <tr><td>S7</td><td><strong>Fix hardcoded thresholds</strong></td><td>Make infer_mental_state() configurable</td><td>1-2 days</td></tr>
+        <tr><td>S8</td><td><strong>Add Crashlytics</strong></td><td>Crash reporting for debugging</td><td>1 day</td></tr>
+    </table>
+    <p><strong>Deliverable:</strong> Labeled dataset + simple model inference capability</p>
+
+    <h3><span class="scope-badge scope-medium">MEDIUM</span> Scope (2-6 Weeks)</h3>
+    <table>
+        <tr><th>#</th><th>Task</th><th>Description</th><th>Effort</th></tr>
+        <tr><td>M1</td><td><strong>Train custom CNN/LSTM</strong></td><td>Train workload/emotion classifier on collected data</td><td>2-3 weeks</td></tr>
+        <tr><td>M2</td><td><strong>TFLite on-device inference</strong></td><td>Run model locally for low-latency predictions</td><td>1-2 weeks</td></tr>
+        <tr><td>M3</td><td><strong>Spectrogram visualization</strong></td><td>Time-frequency plots for richer insights</td><td>1 week</td></tr>
+        <tr><td>M4</td><td><strong>REST API backend</strong></td><td>Replace Firebase-only with proper backend</td><td>2-3 weeks</td></tr>
+        <tr><td>M5</td><td><strong>Multi-session analytics</strong></td><td>Weekly/monthly cognitive trends with ML insights</td><td>1-2 weeks</td></tr>
+        <tr><td>M6</td><td><strong>Transfer learning per user</strong></td><td>Fine-tune model based on calibration</td><td>2 weeks</td></tr>
+        <tr><td>M7</td><td><strong>Attention/drowsiness alerts</strong></td><td>Real-time notifications when focus drops</td><td>1 week</td></tr>
+        <tr><td>M8</td><td><strong>Therapist/coach dashboard</strong></td><td>Web portal for B2B use case</td><td>2-3 weeks</td></tr>
+        <tr><td>M9</td><td><strong>Offline mode</strong></td><td>Local-first with sync when online</td><td>2 weeks</td></tr>
+        <tr><td>M10</td><td><strong>Session recording & replay</strong></td><td>Store and playback past sessions</td><td>1-2 weeks</td></tr>
+    </table>
+    <p><strong>Deliverable:</strong> Custom trained model + on-device inference + improved analytics</p>
+
+    <h3><span class="scope-badge scope-large">LARGE</span> Scope (1-3+ Months)</h3>
+    <table>
+        <tr><th>#</th><th>Task</th><th>Description</th><th>Effort</th></tr>
+        <tr><td>L1</td><td><strong>Transformer-based EEG model</strong></td><td>State-of-the-art architecture for temporal patterns</td><td>1-2 months</td></tr>
+        <tr><td>L2</td><td><strong>Full emotion recognition</strong></td><td>Valence-Arousal-Dominance model from EEG</td><td>1-2 months</td></tr>
+        <tr><td>L3</td><td><strong>Social platform MVP</strong></td><td>"Connect with similar brainwaves" matching</td><td>2-3 months</td></tr>
+        <tr><td>L4</td><td><strong>Collaborative sessions</strong></td><td>Synchronized EEG viewing for groups</td><td>1-2 months</td></tr>
+        <tr><td>L5</td><td><strong>Federated learning</strong></td><td>Train across users without centralizing data</td><td>2-3 months</td></tr>
+        <tr><td>L6</td><td><strong>Multi-modal fusion</strong></td><td>Combine EEG + HRV + facial + voice</td><td>2-3 months</td></tr>
+        <tr><td>L7</td><td><strong>HIPAA/GDPR compliance</strong></td><td>Enterprise data protection</td><td>1-2 months</td></tr>
+        <tr><td>L8</td><td><strong>White-label SDK</strong></td><td>Let other apps embed cognitive engine</td><td>2-3 months</td></tr>
+        <tr><td>L9</td><td><strong>Clinical validation study</strong></td><td>IRB-approved accuracy validation</td><td>3-6 months</td></tr>
+        <tr><td>L10</td><td><strong>iOS port</strong></td><td>Expand to Apple ecosystem</td><td>1-2 months</td></tr>
+    </table>
+    <p><strong>Deliverable:</strong> Full neuro-platform with advanced ML, social features, and enterprise readiness</p>
+
+    <div class="page-break"></div>
+
+    <h2 id="nextsteps">6. Recommended Next Steps</h2>
+
+    <h3>Immediate Actions (This Week)</h3>
+    <ol>
+        <li><strong>Start collecting labeled data</strong> - Modify calibration to export labeled EEG segments</li>
+        <li><strong>Define data schema</strong> - Standardize format for training data</li>
+        <li><strong>Set up basic CI</strong> - GitHub Actions for automated testing</li>
+    </ol>
+
+    <h3>Short-Term (Next 2-4 Weeks)</h3>
+    <ol>
+        <li><strong>Replace heuristics with ML</strong> - Swap infer_mental_state() with trained classifier</li>
+        <li><strong>Add TFLite inference</strong> - On-device model for real-time predictions</li>
+        <li><strong>Improve UX</strong> - Add onboarding, better visualizations</li>
+    </ol>
+
+    <h3>Medium-Term (1-2 Months)</h3>
+    <ol>
+        <li><strong>Train custom model</strong> - Use collected data to train CNN/LSTM</li>
+        <li><strong>Add emotion recognition</strong> - Valence/arousal from frontal asymmetry</li>
+        <li><strong>Build analytics dashboard</strong> - Longitudinal insights and trends</li>
+    </ol>
+
+    <h3>Long-Term (3+ Months)</h3>
+    <ol>
+        <li><strong>Social features</strong> - Brain-state matching for connection</li>
+        <li><strong>B2B platform</strong> - Employee wellness dashboard</li>
+        <li><strong>Clinical validation</strong> - Formal accuracy studies</li>
+    </ol>
+
+    <hr class="section-divider">
+
+    <h2>Key Files Reference</h2>
+    <table>
+        <tr><th>File</th><th>Purpose</th></tr>
+        <tr><td><code>lib/main.dart</code></td><td>App entry point, provider setup</td></tr>
+        <tr><td><code>lib/bridge.py</code></td><td>Python EEG processing bridge</td></tr>
+        <tr><td><code>lib/screens/dashboard_screen.dart</code></td><td>Main real-time display</td></tr>
+        <tr><td><code>lib/screens/calibration_screen.dart</code></td><td>Calibration workflow</td></tr>
+        <tr><td><code>lib/screens/analytics_screen.dart</code></td><td>Historical analysis</td></tr>
+        <tr><td><code>lib/services/local_database.dart</code></td><td>SQLite operations</td></tr>
+        <tr><td><code>lib/services/speech_service.dart</code></td><td>TTS/STT functionality</td></tr>
+        <tr><td><code>lib/providers/local_data_provider.dart</code></td><td>Central state management</td></tr>
+        <tr><td><code>appsettings.json</code></td><td>Configuration parameters</td></tr>
+    </table>
+
+    <hr class="section-divider">
+
+    <h2>Model Architecture Recommendations</h2>
+
+    <h4>For Cognitive Workload Classification:</h4>
+    <ul>
+        <li><strong>EEGNet</strong> - Compact CNN designed for EEG, good starting point</li>
+        <li><strong>LSTM/GRU</strong> - Good for temporal patterns in band power sequences</li>
+        <li><strong>Transformer</strong> - Best accuracy but requires more data</li>
+    </ul>
+
+    <h4>For Emotion Recognition:</h4>
+    <ul>
+        <li>Frontal Alpha Asymmetry (FAA) for valence</li>
+        <li>Beta/Alpha ratio for arousal</li>
+        <li>Consider DEAP dataset for pre-training</li>
+    </ul>
+
+    <h4>Data Requirements:</h4>
+    <ul>
+        <li>Minimum 10-20 hours of labeled EEG for basic model</li>
+        <li>50+ hours for robust classification</li>
+        <li>Per-user fine-tuning needs 30+ minutes of calibration</li>
+    </ul>
+
+    <div class="footer">
+        <p><em>Mind Metric Analysis & Roadmap - Generated January 22, 2026</em><br>
+        This document serves as the master reference for development. Update as implementation progresses.</p>
+    </div>
+</body>
+</html>

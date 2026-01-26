@@ -5,12 +5,14 @@ class AppScaffold extends StatelessWidget {
   final Widget body;
   final int currentIndex;
   final String title;
+  final List<Widget>? actions;
 
   const AppScaffold({
     super.key,
     required this.body,
     required this.currentIndex,
     required this.title,
+    this.actions,
   });
 
   void _onTap(BuildContext context, int index) {
@@ -22,15 +24,18 @@ class AppScaffold extends StatelessWidget {
         Navigator.pushReplacementNamed(context, Routes.eegMonitor);
         break;
       case 2:
-        Navigator.pushReplacementNamed(context, Routes.controlPanel);
+        Navigator.pushReplacementNamed(context, Routes.data);
         break;
       case 3:
-        Navigator.pushReplacementNamed(context, Routes.analytics);
+        Navigator.pushReplacementNamed(context, Routes.controlPanel);
         break;
       case 4:
-        Navigator.pushReplacementNamed(context, Routes.alerts);
+        Navigator.pushReplacementNamed(context, Routes.analytics);
         break;
       case 5:
+        Navigator.pushReplacementNamed(context, Routes.alerts);
+        break;
+      case 6:
         Navigator.pushReplacementNamed(context, Routes.settings);
         break;
     }
@@ -45,6 +50,7 @@ class AppScaffold extends StatelessWidget {
           child: Image.asset('assets/logo.png'),
         ),
         title: Text(title),
+        actions: actions,
       ),
       body: body,
       bottomNavigationBar: NavigationBar(
@@ -53,6 +59,7 @@ class AppScaffold extends StatelessWidget {
         destinations: const [
           NavigationDestination(icon: Icon(Icons.dashboard), label: 'Dashboard'),
           NavigationDestination(icon: Icon(Icons.monitor_heart), label: 'EEG'),
+          NavigationDestination(icon: Icon(Icons.auto_fix_high), label: 'DATA'),
           NavigationDestination(icon: Icon(Icons.play_circle), label: 'Control'),
           NavigationDestination(icon: Icon(Icons.bar_chart), label: 'Analytics'),
           NavigationDestination(icon: Icon(Icons.notifications), label: 'Alerts'),
