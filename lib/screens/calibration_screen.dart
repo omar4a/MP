@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 import '../services/alert_service.dart';
+import '../services/contact_quality.dart';
 import '../services/local_database.dart';
 
 class CalibrationStep {
@@ -19,6 +22,8 @@ class CalibrationStep {
   });
 }
 
+enum _WsStatus { disconnected, connecting, connected, error }
+
 class CalibrationScreen extends StatefulWidget {
   const CalibrationScreen({super.key});
 
@@ -27,23 +32,12 @@ class CalibrationScreen extends StatefulWidget {
 }
 
 class _CalibrationScreenState extends State<CalibrationScreen> {
-  static const Duration _stepDuration = Duration(seconds: 30);
+  static const Duration _stepDuration = Duration(seconds: 60);
   static const List<CalibrationStep> _steps = [
     CalibrationStep(
       keyName: 'eyes_closed',
       title: 'Eyes Closed',
-      description: 'Close your eyes and remain still for 30 seconds.',
-    ),
-    CalibrationStep(
-      keyName: 'relaxed',
-      title: 'Relaxed Fixation',
-      description: 'Relax and fixate on a single point for 30 seconds.',
-    ),
-    CalibrationStep(
-      keyName: 'focused',
-      title: 'Focused Task',
-      description:
-          'Focus on a mental task, like counting backwards from 1000 by 7s.',
+      description: 'Close your eyes and remain still for 60 seconds.',
     ),
   ];
 
@@ -51,6 +45,16 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       FirebaseDatabase.instance.ref('control/calibration');
   final DatabaseReference _sessionRef =
       FirebaseDatabase.instance.ref('control/session');
+  final ContactQualityAnalyzer _qualityAnalyzer = ContactQualityAnalyzer();
+  final TextEditingController _wsUrlController = TextEditingController();
+  WebSocketChannel? _wsChannel;
+  StreamSubscription? _wsSub;
+  _WsStatus _wsStatus = _WsStatus.disconnected;
+  String? _wsError;
+  List<ChannelQualityResult> _liveQuality = [];
+  int? _sampleRate;
+  int? _downsample;
+  int _lastWsUpdateMs = 0;
   Timer? _timer;
   int _stepIndex = 0;
   Duration _elapsed = Duration.zero;
@@ -68,6 +72,8 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
   @override
   void initState() {
     super.initState();
+    _wsUrlController.text = 'ws://localhost:8765';
+    _connectWs();
     _writeCalibrationState('pending');
   }
 
@@ -91,6 +97,8 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _disconnectWs(updateState: false);
+    _wsUrlController.dispose();
     if (!_flowCompleted) {
       if (_startSessionFlow) {
         unawaited(_sendSessionCommand('stop'));
@@ -134,6 +142,237 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
     }
   }
 
+  ChannelQualityResult? _liveQualityFor(int ch) {
+    final index = ch - 1;
+    if (index < 0 || index >= _liveQuality.length) {
+      return null;
+    }
+    return _liveQuality[index];
+  }
+
+  String _labelFor(int ch) {
+    final live = _liveQualityFor(ch);
+    if (live != null) {
+      return live.label;
+    }
+    if (_wsStatus == _WsStatus.connected) {
+      return 'Waiting';
+    }
+    return 'Connect WS';
+  }
+
+  String? _detailFor(int ch) {
+    final live = _liveQualityFor(ch);
+    return live?.detail;
+  }
+
+  bool _allChannelsGood() {
+    if (_liveQuality.length < 8) {
+      return false;
+    }
+    for (var i = 0; i < 8; i++) {
+      if (_liveQuality[i].label.toLowerCase() != 'good') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Color _qualityColor(String label) {
+    final lower = label.toLowerCase();
+    if (lower == 'good') {
+      return Colors.green;
+    }
+    if (lower == 'bad') {
+      return Colors.red;
+    }
+    if (lower.contains('calibrating')) {
+      return Colors.orange;
+    }
+    if (lower.contains('check')) {
+      return Colors.redAccent;
+    }
+    if (lower.contains('gate')) {
+      return Colors.orangeAccent;
+    }
+    return Colors.grey;
+  }
+
+  String _wsStatusLabel() {
+    switch (_wsStatus) {
+      case _WsStatus.connected:
+        return 'Connected';
+      case _WsStatus.connecting:
+        return 'Connecting';
+      case _WsStatus.error:
+        return 'Error';
+      case _WsStatus.disconnected:
+      default:
+        return 'Disconnected';
+    }
+  }
+
+  Color _wsStatusColor(ThemeData theme) {
+    switch (_wsStatus) {
+      case _WsStatus.connected:
+        return Colors.green;
+      case _WsStatus.connecting:
+        return theme.colorScheme.secondary;
+      case _WsStatus.error:
+        return theme.colorScheme.error;
+      case _WsStatus.disconnected:
+      default:
+        return theme.disabledColor;
+    }
+  }
+
+  String _formatWsUpdate() {
+    if (_lastWsUpdateMs <= 0) {
+      return '';
+    }
+    final dt = DateTime.fromMillisecondsSinceEpoch(_lastWsUpdateMs).toLocal();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final ss = dt.second.toString().padLeft(2, '0');
+    return '$hh:$mm:$ss';
+  }
+
+  void _connectWs() {
+    final url = _wsUrlController.text.trim();
+    if (url.isEmpty) {
+      setState(() {
+        _wsStatus = _WsStatus.error;
+        _wsError = 'WebSocket URL is empty.';
+      });
+      return;
+    }
+    _disconnectWs(updateState: false);
+    setState(() {
+      _wsStatus = _WsStatus.connecting;
+      _wsError = null;
+    });
+    try {
+      final channel = WebSocketChannel.connect(Uri.parse(url));
+      _wsChannel = channel;
+      _wsSub = channel.stream.listen(
+        _handleWsMessage,
+        onError: (error) {
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _wsStatus = _WsStatus.error;
+            _wsError = error.toString();
+          });
+        },
+        onDone: () {
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _wsStatus = _WsStatus.disconnected;
+            _liveQuality = [];
+            _qualityAnalyzer.reset();
+          });
+        },
+      );
+    } catch (error) {
+      setState(() {
+        _wsStatus = _WsStatus.error;
+        _wsError = error.toString();
+      });
+    }
+  }
+
+  void _disconnectWs({bool updateState = true}) {
+    _wsSub?.cancel();
+    _wsSub = null;
+    _wsChannel?.sink.close();
+    _wsChannel = null;
+    if (updateState && mounted) {
+      setState(() {
+        _wsStatus = _WsStatus.disconnected;
+        _wsError = null;
+        _liveQuality = [];
+        _qualityAnalyzer.reset();
+      });
+    }
+  }
+
+  void _handleWsMessage(dynamic message) {
+    String payloadText;
+    if (message is String) {
+      payloadText = message;
+    } else if (message is List<int>) {
+      payloadText = utf8.decode(message);
+    } else {
+      return;
+    }
+    Map<String, dynamic> payload;
+    try {
+      final decoded = jsonDecode(payloadText);
+      if (decoded is! Map) {
+        return;
+      }
+      payload = decoded.map((key, value) => MapEntry(key.toString(), value));
+    } catch (_) {
+      return;
+    }
+
+    final raw = _parseMatrix(payload['raw']);
+    final sampleRate = _asInt(payload['sampleRate']);
+    final downsample = _asInt(payload['downsample']);
+    final quality = raw.isNotEmpty
+        ? _qualityAnalyzer.update(
+            raw,
+            sampleRate: sampleRate,
+            downsample: downsample,
+          )
+        : <ChannelQualityResult>[];
+
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _wsStatus = _WsStatus.connected;
+      _lastWsUpdateMs = DateTime.now().millisecondsSinceEpoch;
+      _sampleRate = sampleRate;
+      _downsample = downsample;
+      _liveQuality = quality;
+    });
+  }
+
+  List<List<double>> _parseMatrix(dynamic value) {
+    if (value is! List) {
+      return [];
+    }
+    final out = <List<double>>[];
+    for (final row in value) {
+      if (row is! List) {
+        out.add([]);
+        continue;
+      }
+      final series = <double>[];
+      for (final v in row) {
+        if (v is num) {
+          series.add(v.toDouble());
+        }
+      }
+      out.add(series);
+    }
+    return out;
+  }
+
+  int? _asInt(dynamic value) {
+    if (value is int) {
+      return value;
+    }
+    if (value is num) {
+      return value.toInt();
+    }
+    return null;
+  }
+
   Future<String> _readResumeCommand() async {
     try {
       final snapshot = await _sessionRef.get();
@@ -168,6 +407,9 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
 
   Future<void> _startStep() async {
     if (_isRunning) {
+      return;
+    }
+    if (!_allChannelsGood()) {
       return;
     }
     await _sendSessionCommand('calibrate');
@@ -231,6 +473,10 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
       return;
     }
     _flowCompleted = true;
+    final snapshot = _qualityAnalyzer.snapshot(onlyIfReady: true);
+    if (snapshot != null) {
+      ContactQualitySessionCache.baseline = snapshot;
+    }
     if (_flowFuture != null) {
       await _flowFuture;
     }
@@ -304,6 +550,15 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
   Widget build(BuildContext context) {
     final step = _steps[_stepIndex];
     final isFinalStep = _stepIndex == _steps.length - 1;
+    final theme = Theme.of(context);
+    final allGood = _allChannelsGood();
+    final canStart = !_isRunning && !_stepComplete && allGood;
+    final sampleRateText = _sampleRate == null ? 'n/a' : _sampleRate.toString();
+    final downsampleText = _downsample == null ? 'n/a' : _downsample.toString();
+    final lastUpdate = _formatWsUpdate();
+    final gridCrossAxisCount =
+        MediaQuery.of(context).size.width < 380 ? 1 : 2;
+    final gridMainAxisExtent = gridCrossAxisCount == 1 ? 140.0 : 160.0;
 
     return WillPopScope(
       onWillPop: _handleWillPop,
@@ -325,6 +580,147 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
             ),
             const SizedBox(height: 8),
             Text(step.description),
+            const SizedBox(height: 20),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Live Channel Quality',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'All channels must be GOOD before starting calibration.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _wsUrlController,
+                      decoration: const InputDecoration(
+                        labelText: 'WebSocket URL',
+                        hintText: 'ws://localhost:8765',
+                        helperText: 'Android emulator: ws://10.0.2.2:8765',
+                        border: OutlineInputBorder(),
+                      ),
+                      keyboardType: TextInputType.url,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ElevatedButton.icon(
+                          onPressed: _wsStatus == _WsStatus.connected
+                              ? _disconnectWs
+                              : _connectWs,
+                          icon: Icon(_wsStatus == _WsStatus.connected
+                              ? Icons.link_off
+                              : Icons.link),
+                          label: Text(
+                            _wsStatus == _WsStatus.connected
+                                ? 'Disconnect'
+                                : 'Connect',
+                          ),
+                        ),
+                        Chip(
+                          label: Text(_wsStatusLabel()),
+                          backgroundColor:
+                              _wsStatusColor(theme).withOpacity(0.15),
+                          labelStyle:
+                              TextStyle(color: _wsStatusColor(theme)),
+                        ),
+                      ],
+                    ),
+                    if (_wsError != null && _wsError!.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          _wsError!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Sample rate: $sampleRateText  |  Downsample: $downsampleText'
+                      '${lastUpdate.isEmpty ? '' : '  |  Last: $lastUpdate'}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    GridView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: gridCrossAxisCount,
+                        mainAxisSpacing: 12,
+                        crossAxisSpacing: 12,
+                        mainAxisExtent: gridMainAxisExtent,
+                      ),
+                      itemCount: 8,
+                      itemBuilder: (context, index) {
+                        final ch = index + 1;
+                        final label = _labelFor(ch);
+                        final detail = _detailFor(ch);
+                        final color = _qualityColor(label);
+
+                        return Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Row(
+                              children: [
+                                CircleAvatar(
+                                  child: Text('$ch'),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Channel $ch',
+                                        style:
+                                            theme.textTheme.titleSmall,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        label,
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                          fontWeight: FontWeight.bold,
+                                          color: color,
+                                        ),
+                                      ),
+                                      if (detail != null && detail.isNotEmpty)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 4),
+                                          child: Text(
+                                            detail,
+                                            style: theme.textTheme.bodySmall,
+                                            softWrap: true,
+                                            maxLines: 3,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 24),
             LinearProgressIndicator(
               value: _progressValue(),
@@ -338,9 +734,19 @@ class _CalibrationScreenState extends State<CalibrationScreen> {
             const SizedBox(height: 24),
             if (_isRunning)
               const Text('Calibration running... stay still.'),
+            if (!_isRunning && !_stepComplete && !allGood)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Waiting for all channels to be GOOD before starting.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ),
             if (!_isRunning && !_stepComplete)
               ElevatedButton(
-                onPressed: _startStep,
+                onPressed: canStart ? _startStep : null,
                 child: const Text('Click when you are ready'),
               ),
             if (_stepComplete)

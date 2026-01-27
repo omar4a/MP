@@ -2,9 +2,9 @@
 EEG bridge for Unicorn Hybrid Black -> Firebase RTDB.
 
 This script connects to BrainFlow's UNICORN_BOARD, streams EEG, computes:
-- per-channel contact quality (Good/Bad)
 - band power averages (delta/theta/alpha/beta/gamma)
 - a heuristic mental state label
+- optional ASR-cleaned stream for WebSocket clients (raw + clean)
 
 It publishes results to the Realtime Database under /live.
 
@@ -22,21 +22,29 @@ Configuration (env or appsettings.json):
 - EEG_HISTORY_SECONDS (default 5.0)
 - EEG_HISTORY_DAYS (default 90)
 - EEG_MAINS_HZ (default 50)
-- EEG_CONTACT_RATIO (default 0.85)
-- EEG_FLATLINE_RATIO (default 0.05)
+- EEG_WS_HOST (default 0.0.0.0)
+- EEG_WS_PORT (default 8765)
+- EEG_WS_DOWNSAMPLE (default 4)
+- EEG_WS_ENABLED=0 disables websocket streaming
+- EEG_ASR_ENABLED=0 disables ASR cleaning
+- EEG_ASR_CUTOFF (default 20.0)
+- EEG_VALIDATION_LOG_SECONDS (default 1.0) logs Unicorn validation channel(s)
+- EEG_VALIDATION_LOG=1 enables validation logging
 - EEG_BRIDGE_VERBOSE=1 enables logging
 
 Control channel:
 - RTDB path /control/session with {command: "start" | "stop" | "calibrate"}
-- RTDB path /control/calibration with {stage: "eyes_closed|relaxed|focused", status: "running|complete"}
+- RTDB path /control/calibration with {stage: "eyes_closed", status: "running|complete"}
 - RTDB path /control/schedule with {startAt, stopAt, startBy, stopBy} epoch ms timestamps
 """
 
+import asyncio
 import json
 import logging
 import os
 import re
 import sys
+import threading
 import time
 from collections import Counter, deque
 from pathlib import Path
@@ -56,6 +64,36 @@ try:
     from brainflow.data_filter import DataFilter
 except Exception:
     raise
+
+ASR_BACKEND = None
+ASR_IMPORT_ERROR = None
+asr_calibrate = None
+asr_process = None
+MeegkitASR = None
+try:
+    from asrpy.asr import asr_calibrate, asr_process
+
+    ASR_BACKEND = "asrpy"
+except Exception as exc:
+    try:
+        from meegkit.asr import ASR as MeegkitASR
+
+        ASR_BACKEND = "meegkit"
+    except Exception as exc2:
+        ASR_IMPORT_ERROR = exc2
+    else:
+        ASR_IMPORT_ERROR = None
+else:
+    ASR_IMPORT_ERROR = None
+
+try:
+    import websockets
+    WEBSOCKETS_AVAILABLE = True
+    WEBSOCKETS_ERROR = None
+except Exception as exc:
+    websockets = None
+    WEBSOCKETS_AVAILABLE = False
+    WEBSOCKETS_ERROR = exc
 
 GOOGLE_AUTH_TRANSPORT = None
 try:
@@ -150,6 +188,96 @@ class RtdbClient:
         request = Request(self._url(path), method="DELETE")
         with urlopen(request, timeout=self.timeout) as response:
             response.read()
+
+
+class WsBroadcaster:
+    def __init__(self, host: str, port: int) -> None:
+        self.host = host
+        self.port = port
+        self._loop = None
+        self._thread = None
+        self._ready = threading.Event()
+        self._clients = set()
+
+    async def _handler(self, websocket, _path=None) -> None:
+        self._clients.add(websocket)
+        try:
+            async for _ in websocket:
+                pass
+        except Exception:
+            pass
+        finally:
+            self._clients.discard(websocket)
+
+    async def _serve(self) -> None:
+        async with websockets.serve(
+            self._handler,
+            self.host,
+            self.port,
+            ping_interval=20,
+            ping_timeout=20,
+            max_size=2**20,
+        ):
+            self._ready.set()
+            await asyncio.Future()
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name="eeg_ws",
+            daemon=True,
+        )
+        self._thread.start()
+        self._ready.wait(timeout=2.0)
+
+    def _run_loop(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        try:
+            self._loop.run_until_complete(self._serve())
+        finally:
+            self._loop.close()
+
+    def broadcast(self, payload: dict) -> None:
+        if self._loop is None:
+            return
+        try:
+            message = json.dumps(payload)
+        except Exception:
+            return
+        asyncio.run_coroutine_threadsafe(self._broadcast(message), self._loop)
+
+    async def _broadcast(self, message: str) -> None:
+        if not self._clients:
+            return
+        stale = []
+        for client in list(self._clients):
+            try:
+                await client.send(message)
+            except Exception:
+                stale.append(client)
+        for client in stale:
+            self._clients.discard(client)
+
+
+def _downsample_values(values, factor: int):
+    if factor <= 1:
+        return values
+    return values[::factor]
+
+
+def _build_ws_samples(window, eeg_channels, downsample: int):
+    samples = []
+    for ch in eeg_channels:
+        try:
+            series = window[ch]
+        except Exception:
+            series = []
+        series = _downsample_values(series, downsample)
+        samples.append([round(float(val), 6) for val in series])
+    return samples
 
 
 def _load_fcm_service_account_path(firebase_cfg: dict) -> Optional[str]:
@@ -418,79 +546,6 @@ def _notify_schedule(
     _write_alert(client, uid, data["action"], title, body)
 
 
-def compute_channel_quality(
-    window,
-    eeg_channels,
-    baseline_rms=None,
-    good_ratio=0.6,
-    min_abs_rms=1e-3,
-    flatline_ratio=0.05,
-):
-    """Assess contact quality per channel using RMS + flatline checks.
-
-    Returns (qualities, rms_values)
-    - window: channels x samples numpy array
-    - baseline_rms: optional list/array of baseline (calibrated) RMS per channel
-    - good_ratio: when baseline is provided, a channel is Good if rms >= baseline * good_ratio
-    - When baseline is not provided, an adaptive threshold uses median RMS: Good if rms >= median_rms * good_ratio
-    - flatline_ratio: if channel stddev < median_std * flatline_ratio -> Bad (likely flat / disconnected)
-    """
-    if window is None or window.size == 0:
-        return (["Bad" for _ in eeg_channels], [0.0 for _ in eeg_channels])
-
-    rms_list = []
-    std_list = []
-    for ch in eeg_channels:
-        try:
-            ch_data = window[ch]
-            if ch_data.size == 0:
-                rms = 0.0
-                st = 0.0
-            else:
-                rms = float(np.sqrt(np.mean(np.square(ch_data))))
-                st = float(np.std(ch_data))
-        except Exception:
-            rms = 0.0
-            st = 0.0
-        rms_list.append(rms)
-        std_list.append(st)
-
-    rms_arr = np.array(rms_list)
-    std_arr = np.array(std_list)
-
-    median_rms = float(np.median(rms_arr)) if rms_arr.size > 0 else 0.0
-    median_std = float(np.median(std_arr)) if std_arr.size > 0 else 0.0
-
-    qualities = []
-    for i, _ in enumerate(eeg_channels):
-        rms = rms_list[i]
-        st = std_list[i]
-
-        # Rule 1: very low absolute RMS -> Bad
-        if rms < min_abs_rms:
-            qualities.append("Bad")
-            continue
-
-        # Rule 2: flatline / tiny std compared to others -> Bad
-        if median_std > 0 and st < (median_std * flatline_ratio):
-            qualities.append("Bad")
-            continue
-
-        # Rule 3: if calibration baseline present, compare to it
-        if baseline_rms is not None:
-            base = baseline_rms[i]
-            if base <= 0 or base < min_abs_rms:
-                thresh = max(min_abs_rms, median_rms * good_ratio)
-            else:
-                thresh = max(min_abs_rms, base * good_ratio)
-        else:
-            thresh = max(min_abs_rms, median_rms * good_ratio)
-
-        qualities.append("Good" if rms >= thresh else "Bad")
-
-    return (qualities, rms_list)
-
-
 def compute_band_powers(window, eeg_channels, sampling_rate, apply_filter=False):
     """Return dictionary of avg band powers across channels for standard bands."""
     bands = [(1.0, 4.0), (4.0, 8.0), (8.0, 13.0), (13.0, 30.0), (30.0, 45.0)]
@@ -538,22 +593,70 @@ def infer_mental_state(avg_band_powers):
     return "Neutral"
 
 
-def _average_band_samples(samples):
-    if not samples:
-        return None
-    totals = {key: 0.0 for key in samples[0].keys()}
-    for sample in samples:
-        for key, value in sample.items():
-            totals[key] += float(value)
-    count = float(len(samples))
-    return {key: totals[key] / count for key in totals}
+class AsrProcessor:
+    def __init__(self, sample_rate: int, cutoff: float = 20.0) -> None:
+        self.sample_rate = sample_rate
+        self.cutoff = cutoff
+        self.backend = ASR_BACKEND
+        self.calibrated = False
+        self._model = None
+        self._M = None
+        self._T = None
+        self._state = {"R": None, "Zi": None, "cov": None, "carry": None}
 
+    def reset(self) -> None:
+        self.calibrated = False
+        self._model = None
+        self._M = None
+        self._T = None
+        self._state = {"R": None, "Zi": None, "cov": None, "carry": None}
 
-def _average_rms_samples(samples):
-    if not samples:
-        return None
-    arr = np.array(samples, dtype=float)
-    return [float(v) for v in np.mean(arr, axis=0)]
+    def calibrate(self, data: np.ndarray) -> bool:
+        if self.backend == "asrpy":
+            if asr_calibrate is None:
+                return False
+            self._M, self._T = asr_calibrate(
+                data,
+                self.sample_rate,
+                cutoff=self.cutoff,
+            )
+            self._state = {"R": None, "Zi": None, "cov": None, "carry": None}
+            self.calibrated = True
+            return True
+        if self.backend == "meegkit":
+            if MeegkitASR is None:
+                return False
+            self._model = MeegkitASR(sfreq=self.sample_rate, cutoff=self.cutoff)
+            self._model.fit(data)
+            self.calibrated = True
+            return True
+        return False
+
+    def process(self, data: np.ndarray) -> np.ndarray:
+        if not self.calibrated:
+            return data
+        if self.backend == "asrpy":
+            if asr_process is None:
+                return data
+            cleaned, states = asr_process(
+                data,
+                self.sample_rate,
+                self._M,
+                self._T,
+                R=self._state.get("R"),
+                Zi=self._state.get("Zi"),
+                cov=self._state.get("cov"),
+                carry=self._state.get("carry"),
+                return_states=True,
+            )
+            if isinstance(states, dict):
+                for key in ("R", "Zi", "cov", "carry"):
+                    if key in states:
+                        self._state[key] = states[key]
+            return cleaned
+        if self.backend == "meegkit" and self._model is not None:
+            return self._model.transform(data)
+        return data
 
 
 def main() -> None:
@@ -566,6 +669,7 @@ def main() -> None:
     settings = _load_settings()
     firebase_cfg = settings.get("Firebase", {}) if isinstance(settings, dict) else {}
     session_cfg = settings.get("Session", {}) if isinstance(settings, dict) else {}
+    ws_cfg = settings.get("WebSocket", {}) if isinstance(settings, dict) else {}
 
     database_url = (
         os.environ.get("EEG_DB_URL")
@@ -629,8 +733,71 @@ def main() -> None:
         os.environ.get("EEG_MAINS_HZ"),
         session_cfg.get("MainsHz", 50.0),
     )
-    contact_ratio = _as_float(os.environ.get("EEG_CONTACT_RATIO"), 0.85)
-    flatline_ratio = _as_float(os.environ.get("EEG_FLATLINE_RATIO"), 0.05)
+    asr_enabled_raw = os.environ.get("EEG_ASR_ENABLED")
+    asr_enabled = True
+    if asr_enabled_raw is not None:
+        asr_enabled = str(asr_enabled_raw).strip().lower() not in {
+            "",
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+    asr_cutoff = _as_float(os.environ.get("EEG_ASR_CUTOFF"), 20.0)
+    channel_labels = None
+    raw_labels = session_cfg.get("ChannelLabels") if isinstance(session_cfg, dict) else None
+    if isinstance(raw_labels, list):
+        labels = []
+        for label in raw_labels:
+            if isinstance(label, str) and label.strip():
+                labels.append(label.strip())
+            elif label is not None:
+                labels.append(str(label))
+        if labels:
+            channel_labels = labels
+    ws_enabled_raw = os.environ.get("EEG_WS_ENABLED")
+    if ws_enabled_raw is None and isinstance(ws_cfg, dict):
+        ws_enabled_raw = ws_cfg.get("Enabled")
+    ws_enabled = True
+    if ws_enabled_raw is not None:
+        ws_enabled = str(ws_enabled_raw).strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+    ws_host = _as_str(os.environ.get("EEG_WS_HOST"))
+    if not ws_host and isinstance(ws_cfg, dict):
+        ws_host = _as_str(ws_cfg.get("Host"))
+    ws_host = ws_host or "0.0.0.0"
+    ws_port = int(
+        _as_float(
+            os.environ.get("EEG_WS_PORT"),
+            ws_cfg.get("Port", 8765) if isinstance(ws_cfg, dict) else 8765,
+        )
+    )
+    ws_downsample = int(
+        _as_float(
+            os.environ.get("EEG_WS_DOWNSAMPLE"),
+            ws_cfg.get("Downsample", 4) if isinstance(ws_cfg, dict) else 4,
+        )
+    )
+    if ws_downsample < 1:
+        ws_downsample = 1
+    validation_log_seconds = _as_float(
+        os.environ.get("EEG_VALIDATION_LOG_SECONDS"),
+        1.0,
+    )
+    validation_log_raw = os.environ.get("EEG_VALIDATION_LOG")
+    validation_log_enabled = False
+    if validation_log_raw is not None:
+        validation_log_enabled = str(validation_log_raw).strip().lower() not in {
+            "",
+            "0",
+            "false",
+            "no",
+            "off",
+        }
 
     params = BrainFlowInputParams()
     if serial_port:
@@ -643,6 +810,13 @@ def main() -> None:
     session_prepared = False
     streaming = False
     client = RtdbClient(database_url, auth_token)
+    ws_broadcaster = None
+    if ws_enabled:
+        if WEBSOCKETS_AVAILABLE:
+            ws_broadcaster = WsBroadcaster(ws_host, ws_port)
+            ws_broadcaster.start()
+        else:
+            logger.warning("WebSocket disabled (websockets import failed: %s).", WEBSOCKETS_ERROR)
 
     try:
         board.prepare_session()
@@ -651,37 +825,34 @@ def main() -> None:
         eeg_channels = BoardShim.get_eeg_channels(board_id)
         sample_rate = BoardShim.get_sampling_rate(board_id)
         window_size = max(1, int(sample_rate * max(0.2, window_seconds)))
-
-        baseline_rms = None
-        min_abs_rms = 1e-3
         try:
-            seed = board.get_current_board_data(window_size * 2)
-            if seed is not None and seed.size > 0:
-                _, seed_rms = compute_channel_quality(
-                    seed,
-                    eeg_channels,
-                    baseline_rms=None,
-                    good_ratio=contact_ratio,
-                    min_abs_rms=0.0,
-                    flatline_ratio=flatline_ratio,
-                )
-                if seed_rms:
-                    median_seed = sorted(seed_rms)[len(seed_rms) // 2]
-                    min_abs_rms = max(1e-3, median_seed * 0.05)
+            validation_channels = BoardShim.get_other_channels(board_id)
         except Exception:
-            pass
+            validation_channels = []
+        if validation_channels and validation_log_enabled:
+            logger.info("Validation channel(s) detected: %s", validation_channels)
+
+        asr_processor = None
+        asr_calibration_buffer = []
+        asr_enabled_now = asr_enabled
+        if asr_enabled_now:
+            if ASR_BACKEND is None:
+                logger.warning(
+                    "ASR disabled (no backend available). Install asrpy or meegkit. (%s)",
+                    ASR_IMPORT_ERROR,
+                )
+                asr_enabled_now = False
+            else:
+                asr_processor = AsrProcessor(sample_rate, cutoff=asr_cutoff)
 
         calibration_state = {"stage": None, "status": None}
         last_calibration_state = {"stage": None, "status": None}
-        calibration_band_samples = {}
-        calibration_rms_samples = {}
-        calibration_profiles = {}
-        calibration_rms_profiles = {}
 
         state_history = deque(maxlen=5)
         last_upload = 0.0
         last_status = 0.0
         last_command_check = 0.0
+        last_validation_log = 0.0
         streaming = False
         desired_command = "stop"
         active_uid = None
@@ -732,6 +903,14 @@ def main() -> None:
                     calibration_state = {"stage": stage, "status": status}
 
                     if (
+                        calibration_state["status"] == "running"
+                        and last_calibration_state["status"] != "running"
+                    ):
+                        asr_calibration_buffer.clear()
+                        if asr_processor is not None:
+                            asr_processor.reset()
+
+                    if (
                         last_calibration_state["status"] == "running"
                         and (
                             calibration_state["status"] != "running"
@@ -739,45 +918,30 @@ def main() -> None:
                         )
                     ):
                         stage_done = last_calibration_state["stage"]
-                        if stage_done:
-                            band_samples = calibration_band_samples.pop(stage_done, [])
-                            rms_samples = calibration_rms_samples.pop(stage_done, [])
-                            avg_bands = _average_band_samples(band_samples)
-                            avg_rms = _average_rms_samples(rms_samples)
-                            if avg_bands:
-                                calibration_profiles[stage_done] = avg_bands
-                            if avg_rms:
-                                calibration_rms_profiles[stage_done] = avg_rms
-                                if stage_done == "relaxed":
-                                    baseline_rms = avg_rms
-                                elif baseline_rms is None:
-                                    baseline_rms = avg_rms
-                            if calibration_profiles or calibration_rms_profiles:
-                                profiles_payload = {
-                                    key: {band: round(float(val), 6) for band, val in profile.items()}
-                                    for key, profile in calibration_profiles.items()
-                                }
-                                rms_payload = {
-                                    key: [round(float(val), 4) for val in vals]
-                                    for key, vals in calibration_rms_profiles.items()
-                                }
-                                calibration_payload = {
-                                    "calibration": {
-                                        "updatedAt": int(time.time() * 1000),
-                                        "stage": stage_done,
-                                        "status": "complete",
-                                        "profiles": profiles_payload,
-                                        "rmsProfiles": rms_payload,
-                                    }
-                                }
-                                if baseline_rms:
-                                    calibration_payload["calibration"]["baselineRms"] = [
-                                        round(float(val), 4) for val in baseline_rms
-                                    ]
+                        if (
+                            stage_done
+                            and stage_done == "eyes_closed"
+                            and asr_processor is not None
+                            and asr_enabled_now
+                        ):
+                            if asr_calibration_buffer:
                                 try:
-                                    client.patch("live", calibration_payload)
+                                    calibration_data = np.concatenate(
+                                        asr_calibration_buffer,
+                                        axis=1,
+                                    )
+                                    asr_processor.reset()
+                                    asr_processor.calibrate(calibration_data)
+                                    logger.info(
+                                        "ASR calibrated (%s) on %d samples.",
+                                        asr_processor.backend,
+                                        calibration_data.shape[1],
+                                    )
                                 except Exception as exc:
-                                    logger.warning("RTDB calibration update failed: %s", exc)
+                                    logger.warning("ASR calibration failed: %s", exc)
+                            else:
+                                logger.warning("ASR calibration skipped (no samples).")
+                        asr_calibration_buffer.clear()
                     last_calibration_state = calibration_state.copy()
 
                 schedule_read_ok = False
@@ -876,13 +1040,11 @@ def main() -> None:
                     board.start_stream()
                     streaming = True
                     state_history.clear()
-                    baseline_rms = None
                     calibration_state = {"stage": None, "status": None}
                     last_calibration_state = {"stage": None, "status": None}
-                    calibration_band_samples.clear()
-                    calibration_rms_samples.clear()
-                    calibration_profiles.clear()
-                    calibration_rms_profiles.clear()
+                    asr_calibration_buffer.clear()
+                    if asr_processor is not None:
+                        asr_processor.reset()
                 except BrainFlowError as exc:
                     logger.warning("Failed to start stream: %s", exc)
                     streaming = False
@@ -903,6 +1065,21 @@ def main() -> None:
                         "electrodes": {},
                         "bands": {},
                     }
+                    if ws_broadcaster is not None:
+                        ws_payload = {
+                            "ts": int(time.time() * 1000),
+                            "status": "stopped",
+                            "asrReady": False,
+                            "asrStatus": "stopped",
+                            "sampleRate": sample_rate,
+                            "downsample": ws_downsample,
+                            "channels": list(range(1, len(eeg_channels) + 1)),
+                            "raw": [],
+                            "clean": [],
+                        }
+                        if channel_labels and len(channel_labels) >= len(eeg_channels):
+                            ws_payload["channelLabels"] = channel_labels[: len(eeg_channels)]
+                        ws_broadcaster.broadcast(ws_payload)
                     try:
                         client.patch("live", payload)
                     except Exception as exc:
@@ -920,56 +1097,83 @@ def main() -> None:
                 last_upload = now
                 continue
 
-            qualities, rms_vals = compute_channel_quality(
-                data,
-                eeg_channels,
-                baseline_rms=baseline_rms,
-                good_ratio=contact_ratio,
-                min_abs_rms=min_abs_rms,
-                flatline_ratio=flatline_ratio,
-            )
-
-            electrodes_payload = {}
-            for idx, (q, rms) in enumerate(zip(qualities, rms_vals), start=1):
-                electrodes_payload[f"eeg{idx}"] = {
-                    "label": q,
-                    "rms": round(float(rms), 4),
-                }
-
-            good_chs = [eeg_channels[i] for i, q in enumerate(qualities) if q == "Good"]
-            if len(good_chs) >= 2:
-                window = np.array(data, copy=True)
-                window = window - np.mean(window, axis=1, keepdims=True)
+            if (
+                validation_log_enabled
+                and validation_channels
+                and now - last_validation_log >= validation_log_seconds
+            ):
                 try:
-                    for ch in good_chs:
-                        arr = window[ch].astype(float).copy()
-                        DataFilter.perform_bandpass(arr, sample_rate, 1.0, 45.0, 4, 0)
-                        if mains_hz:
-                            DataFilter.perform_bandstop(arr, sample_rate, mains_hz, 4)
-                        window[ch] = arr
-                except Exception:
-                    pass
-                bands_avg, _ = compute_band_powers(
-                    window,
-                    good_chs,
-                    sample_rate,
-                    apply_filter=False,
-                )
-                state = infer_mental_state(bands_avg)
-            else:
-                bands_avg = {
-                    "delta": 0.0,
-                    "theta": 0.0,
-                    "alpha": 0.0,
-                    "beta": 0.0,
-                    "gamma": 0.0,
-                }
-                state = "Unknown"
+                    values = []
+                    for ch in validation_channels:
+                        if ch < data.shape[0]:
+                            series = data[ch]
+                            if series.size > 0:
+                                values.append(round(float(series[-1]), 4))
+                            else:
+                                values.append(None)
+                        else:
+                            values.append(None)
+                    logger.info(
+                        "Unicorn validation channels %s: %s",
+                        validation_channels,
+                        values,
+                    )
+                except Exception as exc:
+                    logger.warning("Validation log failed: %s", exc)
+                last_validation_log = now
 
-            if calibration_state["status"] == "running" and calibration_state["stage"]:
-                stage = calibration_state["stage"]
-                calibration_band_samples.setdefault(stage, []).append(bands_avg.copy())
-                calibration_rms_samples.setdefault(stage, []).append(list(rms_vals))
+            raw_window = np.array(data, copy=True)
+            clean_window = np.array(data, copy=True)
+            clean_window = clean_window - np.mean(clean_window, axis=1, keepdims=True)
+            try:
+                for ch in eeg_channels:
+                    arr = clean_window[ch].astype(float).copy()
+                    DataFilter.perform_bandpass(arr, sample_rate, 1.0, 45.0, 4, 0)
+                    if mains_hz:
+                        DataFilter.perform_bandstop(arr, sample_rate, mains_hz, 4)
+                    clean_window[ch] = arr
+            except Exception:
+                pass
+            calibration_eeg = clean_window[eeg_channels].astype(float, copy=True)
+            if (
+                calibration_state["status"] == "running"
+                and calibration_state["stage"] == "eyes_closed"
+                and asr_processor is not None
+                and asr_enabled_now
+            ):
+                asr_calibration_buffer.append(calibration_eeg.copy())
+
+            clean_eeg = calibration_eeg
+            asr_ready = False
+            if not asr_enabled_now:
+                asr_status = "disabled"
+            elif asr_processor is None:
+                asr_status = "unavailable"
+            elif calibration_state["status"] == "running":
+                asr_status = "calibrating"
+            elif asr_processor.calibrated:
+                asr_ready = True
+                asr_status = "ready"
+            else:
+                asr_status = "idle"
+
+            if asr_ready and asr_processor is not None:
+                try:
+                    clean_eeg = asr_processor.process(clean_eeg)
+                except Exception as exc:
+                    logger.warning("ASR processing failed: %s", exc)
+                    asr_ready = False
+                    asr_status = "error"
+
+            clean_window[eeg_channels] = clean_eeg
+
+            bands_avg, _ = compute_band_powers(
+                clean_window,
+                eeg_channels,
+                sample_rate,
+                apply_filter=False,
+            )
+            state = infer_mental_state(bands_avg)
 
             state_history.append(state)
             if state_history:
@@ -977,7 +1181,7 @@ def main() -> None:
 
             payload = {
                 "updatedAt": int(time.time() * 1000),
-                "electrodes": electrodes_payload,
+                "electrodes": {},
                 "bands": {k: round(float(v), 6) for k, v in bands_avg.items()},
                 "state": {"label": state},
             }
@@ -986,6 +1190,22 @@ def main() -> None:
             if desired_command:
                 session_payload["command"] = desired_command
             payload["session"] = session_payload
+
+            if ws_broadcaster is not None:
+                ws_payload = {
+                    "ts": int(time.time() * 1000),
+                    "status": session_status,
+                    "asrReady": asr_ready,
+                    "asrStatus": asr_status,
+                    "sampleRate": sample_rate,
+                    "downsample": ws_downsample,
+                    "channels": list(range(1, len(eeg_channels) + 1)),
+                    "raw": _build_ws_samples(raw_window, eeg_channels, ws_downsample),
+                    "clean": _build_ws_samples(clean_window, eeg_channels, ws_downsample),
+                }
+                if channel_labels and len(channel_labels) >= len(eeg_channels):
+                    ws_payload["channelLabels"] = channel_labels[: len(eeg_channels)]
+                ws_broadcaster.broadcast(ws_payload)
 
             if (
                 active_uid
