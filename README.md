@@ -1,16 +1,13 @@
-# mind_metric
+# MindMetric (Mobile EEG App) 🧠📱
 
-An EEG cognitive wellness platform.
+MindMetric is a Flutter/Android EEG mobile app that integrates native C++/JNI bindings using the `BrainFlow` library for on-device real-time cognitive workload and emotion tracking.
 
-## Getting Started
+This repository hosts the mobile application component of the larger EEG emotion recognition system.
 
-This project is a starting point for a Flutter application.
+## 🌟 Key Features
+- **Real-Time Data Acquisition:** Connects directly to EEG hardware (e.g., g.tec Unicorn) via Bluetooth.
+- **On-Device Signal Processing:** Uses native C++ libraries for high-performance DSP (filtering, artifact rejection).
+- **Live Classification:** Evaluates valence/arousal states in real-time.
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## 🛠️ Technologies
+`Flutter` `Dart` `C++` `JNI` `BrainFlow` `EEG`
