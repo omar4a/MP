@@ -34,7 +34,7 @@ graph TD
 
 ## Testing
 - **`test/math_parity_test.dart`**: checks every Dart DSP and ML step against reference outputs exported from the Python training pipeline: matmul, covariance, Jacobi eigen / inverse square root, CAR, causal filters, resampling, z-scoring, Welch features and the SVM decision. The phone computes exactly what the model was trained on.
-- **`test/firebase_offline_test.dart`**: telemetry behaviour when the device is offline.
+- **`test/firebase_offline_test.dart`**: checks session-summary serialization for Firestore, and that the Java-side flattening of ASR calibration matrices round-trips correctly.
 
 ```bash
 flutter test
