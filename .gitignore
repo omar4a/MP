@@ -44,7 +44,12 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
+# Local / heavy artifacts kept out of the repo (see README "Build")
 .claude/
 CLAUDE.md
 **/.gradle/
 android/build/
+android/app/src/main/jniLibs/
+android/app/libs/
+android/app/src/main/cpp/eigen/
+android/local.properties

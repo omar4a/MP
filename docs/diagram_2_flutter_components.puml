@@ -1,0 +1,125 @@
+@startuml Flutter App Component Diagram
+!theme plain
+skinparam backgroundColor white
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 11
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam packageStyle rectangle
+skinparam componentStyle uml2
+
+title Mind Metric -- Flutter Application Component Diagram
+
+' ── Entry Point ──
+component "main.dart" as main <<Entry Point>> #E8EAF6 {
+}
+
+' ── Navigation ──
+package "Navigation" as nav #F3E5F5 {
+    component "Routes" as routes
+    component "AppNavigator" as appnav
+    component "AppScaffold\n(BottomNavigationBar)" as scaffold
+}
+
+' ── Auth Screens ──
+package "Auth Screens" as authpkg #FFEBEE {
+    component "SplashScreen" as splash
+    component "LoginScreen" as login
+    component "RegisterScreen" as register
+    component "PasswordRecoveryScreen" as passrec
+}
+
+' ── Main Screens (via BottomNav) ──
+package "Main Screens (BottomNavigationBar)" as mainscreens #E8F5E9 {
+    component "[0] DashboardScreen\n--\nSession status, band powers,\nmental state, quick actions" as dashboard
+    component "[1] EEGMonitorScreen\n--\nLive 8-ch waveforms (Raw/ASR),\nchannel quality, WebSocket" as eegmonitor
+    component "[2] ControlPanelScreen\n--\nStart/stop session,\nschedule tasks" as controlpanel
+    component "[3] AnalyticsScreen\n--\nDaily summaries,\nband power trends" as analytics
+    component "[4] AlertsScreen\n--\nNotification history,\nalert log" as alerts
+    component "[5] SettingsScreen\n--\nTTS, speech commands,\nnotification prefs" as settings
+}
+
+' ── Modal Screens ──
+package "Modal Screens" as modalpkg #FFF9C4 {
+    component "CalibrationScreen\n--\n60s eyes-closed baseline,\nASR reference collection" as calibration
+}
+
+' ── Services ──
+package "Services" as servicepkg #E3F2FD {
+    component "SessionCommands\n--\nstart / stop / calibrate\nvia Firebase RTDB" as sesscmd
+    component "NotificationService\n--\nFCM token management,\npush handler, schedule\nstart/stop" as notif
+    component "SpeechService\n--\nTTS announcements,\nSTT voice commands\n(start/stop/recalibrate)" as speech
+    component "AlertService\n--\nLog alerts to SQLite\n+ Firebase RTDB" as alertsvc
+    component "ContactQualityAnalyzer\n--\nPer-channel RMS baseline,\ngate/good/bad classification" as cqa
+}
+
+' ── Data Layer ──
+package "Data Layer" as datalayer #FFF3E0 {
+    component "LocalDataProvider\n(ChangeNotifier)\n--\nAuth state, alerts list,\nlive sensor logging" as provider
+    database "LocalDatabase\n(SQLite)\n--\nsensor_activity\nactuator_activity\nalerts\nscheduled_tasks" as sqlite #FFE0B2
+}
+
+' ── Custom Widgets ──
+package "Custom Widgets" as widgets #F1F8E9 {
+    component "EEGCard" as eegcard
+    component "SystemStatus" as sysstatus
+    component "_EegChannelStack\n+ _StackedWaveformPainter\n(CustomPaint)" as waveform
+}
+
+' ── External ──
+cloud "Firebase" as firebase #FFCC80 {
+    component "Auth" as fbauth
+    component "RTDB" as fbrtdb
+    component "FCM" as fbfcm
+}
+
+component "WebSocket\n(bridge.py)" as ws <<External>> #CE93D8
+
+' ── Relationships ──
+main -down-> routes : registers
+main -down-> provider : creates\n(MultiProvider)
+main -down-> notif : initializes
+main -down-> speech : initializes
+
+routes -down-> authpkg
+routes -down-> mainscreens
+routes -down-> modalpkg
+
+scaffold -right-> routes : navigation
+
+' Screen -> Service dependencies
+dashboard ..> sesscmd : start/stop
+dashboard ..> fbrtdb : stream\n/live
+eegmonitor ..> ws : **WebSocket**\nconnect
+eegmonitor ..> cqa : quality\nanalysis
+eegmonitor ..> waveform : render\nwaveforms
+controlpanel ..> sesscmd : send\ncommands
+settings ..> speech : toggle\nTTS/STT
+settings ..> notif : toggle\nFCM
+alerts ..> provider : read alerts
+analytics ..> fbrtdb : read\n/history
+
+calibration ..> sesscmd : calibrate\ncommand
+calibration ..> fbrtdb : write\ncalibration\nstate
+
+' Service -> External
+sesscmd -down-> fbrtdb : RTDB\nwrite
+notif -down-> fbfcm : FCM\ntoken
+speech ..> sesscmd : voice\ncommands
+alertsvc -down-> sqlite
+alertsvc -down-> fbrtdb
+provider -down-> sqlite : CRUD
+provider -down-> fbauth : auth\nstate
+provider -down-> fbrtdb : live\nlistener
+
+legend right
+  |= Color |= Layer |
+  | <#FFEBEE> | Auth Flow |
+  | <#E8F5E9> | Main Screens |
+  | <#FFF9C4> | Modal Screens |
+  | <#E3F2FD> | Services |
+  | <#FFF3E0> | Data / Persistence |
+  | <#CE93D8> | Python Bridge |
+endlegend
+
+@enduml

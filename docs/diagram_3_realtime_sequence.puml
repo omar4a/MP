@@ -1,0 +1,102 @@
+@startuml Real-Time EEG Processing Sequence
+!theme plain
+skinparam backgroundColor white
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 11
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+skinparam maxMessageSize 200
+
+title Mind Metric -- Real-Time EEG Processing Cycle (Sequence Diagram)
+
+actor "User" as user
+participant "Unicorn\nHeadset" as headset #E8F5E9
+participant "BrainFlow\n(bridge.py)" as brainflow #F3E5F5
+participant "Signal\nProcessing" as sigproc #F3E5F5
+participant "ASR Filter" as asr #F3E5F5
+participant "Band Power\n& State" as bandstate #F3E5F5
+participant "WebSocket\nServer" as ws #B39DDB
+participant "Firebase\nRTDB" as rtdb #FFE0B2
+participant "Flutter\nApp" as app #E3F2FD
+participant "SQLite\nDB" as sqlite #BBDEFB
+
+== Session Start (User Initiates) ==
+
+user -> app : Tap "Start Session"
+app -> rtdb : **write** /control/session\n{command: "calibrate"}
+rtdb -> brainflow : **listener** detects\ncommand change
+brainflow -> headset : Start streaming\n(BrainFlow board.start())
+
+== Calibration Phase (60s Eyes-Closed) ==
+
+app -> app : Show CalibrationScreen\n(countdown timer)
+loop Every ~250ms (buffer cycle)
+    headset -> brainflow : 8-ch raw samples\n(250 Hz Bluetooth)
+    brainflow -> sigproc : Bandpass 1-45Hz\n+ Notch 50Hz
+    sigproc -> asr : Feed clean epochs\nfor baseline learning
+    asr --> asr : Accumulate covariance\nfor ASR reference
+end
+app -> rtdb : **write** calibration\ncomplete
+rtdb -> brainflow : Switch to "start"\ncommand
+brainflow -> brainflow : ASR reference\nlocked
+
+== Streaming Phase (Continuous) ==
+
+loop Every ~250ms processing cycle
+    headset -> brainflow : Raw EEG buffer\n(8 x N samples)
+
+    group Signal Processing Pipeline
+        brainflow -> sigproc : raw_window[8, N]
+        sigproc -> sigproc : Bandpass filter\n(4th-order Butterworth)
+        sigproc -> sigproc : 50Hz Notch filter
+        sigproc --> brainflow : clean_window[8, N]
+        brainflow -> asr : clean_window
+        asr -> asr : ASR artifact\nrejection
+        asr --> brainflow : asr_cleaned[8, N]
+    end
+
+    group Feature Extraction & Classification
+        brainflow -> bandstate : clean_window\n(Good channels only)
+        bandstate -> bandstate : FFT band powers\n(delta/theta/alpha/\nbeta/gamma)
+        bandstate -> bandstate : Heuristic mental\nstate inference
+        bandstate --> brainflow : bands{}, state_label
+    end
+
+    group Contact Quality
+        brainflow -> brainflow : Per-channel RMS\ncomputation
+        brainflow -> brainflow : assess_contact_quality()\nGood / Bad per channel
+    end
+
+    group Dual Output (Parallel)
+        brainflow ->> ws : **WebSocket broadcast**\n{\n  raw: [[ch1...], [ch8...]],\n  clean: [[ch1...], [ch8...]],\n  sampleRate, downsample,\n  asrReady, asrStatus\n}
+
+        brainflow ->> rtdb : **PATCH /live**\n{\n  bands: {d,t,a,b,g},\n  state: {label},\n  electrodes: {eeg1..8},\n  session: {status}\n}
+    end
+end
+
+== Flutter App Receives Data ==
+
+group WebSocket Path (30 FPS waveforms)
+    ws -> app : JSON message
+    app -> app : Parse raw[] + clean[]\ninto ring buffers\n(5-sec window)
+    app -> app : ContactQualityAnalyzer\n.update(raw)
+    app -> app : CustomPaint repaint\n(per-channel normalized\nwaveform rendering)
+    app --> user : Live 8-channel\nEEG waveforms +\nquality indicators
+end
+
+group Firebase Path (state + history)
+    rtdb -> app : onValue stream\n(/live)
+    app -> app : Update Dashboard\n(bands, state, electrodes)
+    app -> sqlite : insertSensorActivity()\n(band powers + state)
+    app -> app : SpeechService\n.handleLiveUpdate()
+    app --> user : Mental state label,\nband power bars,\nTTS announcements
+end
+
+== Alert / Notification Path ==
+
+brainflow -> rtdb : Write alert\ncondition
+rtdb -> app : FCM push\n(via Cloud Function)
+app -> sqlite : insertAlert()
+app --> user : Notification +\nalert log entry
+
+@enduml

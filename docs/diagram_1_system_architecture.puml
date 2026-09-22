@@ -1,0 +1,100 @@
+@startuml System Architecture
+!theme plain
+skinparam backgroundColor white
+skinparam componentStyle uml2
+skinparam defaultFontName "Times New Roman"
+skinparam defaultFontSize 11
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam packageStyle rectangle
+
+title Mind Metric -- System Architecture (Deployment View)
+
+' ── Hardware Layer ──
+node "EEG Hardware" as hw #EEEEEE {
+    component "Unicorn Hybrid\nBlack Headset" as headset <<BCI Device>> #E8F5E9
+    note right of headset
+      8 channels (10-20 system)
+      Fz, C3, Cz, C4,
+      Pz, PO7, Oz, PO8
+      250 Hz, 24-bit ADC
+    end note
+}
+
+' ── Desktop/Server Layer ──
+node "Host Machine (Python)" as host #F3E5F5 {
+    component "bridge.py" as bridge <<Python Script>> #CE93D8 {
+        component "BrainFlow\nAcquisition" as brainflow
+        component "Signal\nProcessing" as sigproc
+        component "Band Power\nComputation" as bandpower
+        component "Mental State\nClassification" as mentalstate
+        component "Contact Quality\nAssessment" as contactqual
+        component "ASR Artifact\nRejection" as asr
+    }
+    component "WebSocket\nServer (:8765)" as wsserver <<asyncio>> #B39DDB
+    component "Firebase\nRTDB Client" as pyfire <<REST/Admin>> #FFCC80
+    component "FCM v1\nClient" as pyfcm <<HTTP>> #FFCC80
+}
+
+' ── Cloud Layer ──
+cloud "Firebase Cloud" as firebase #FFF3E0 {
+    database "Realtime Database" as rtdb <<NoSQL>> #FFE0B2 {
+        storage "/live" as live
+        storage "/control" as control
+        storage "/history" as history
+        storage "/users" as users
+    }
+    component "Firebase Auth" as auth <<Identity>> #FFCC80
+    component "Cloud Messaging\n(FCM)" as fcm <<Push>> #FFCC80
+}
+
+' ── Mobile Layer ──
+node "Android / iOS Device" as mobile #E3F2FD {
+    component "Mind Metric\nFlutter App" as app <<Flutter>> #90CAF9 {
+        component "UI Layer\n(11 Screens)" as ui
+        component "Services Layer" as services {
+            component "SessionCommands" as sesscmd
+            component "NotificationService" as notifserv
+            component "SpeechService\n(TTS + STT)" as speechserv
+            component "AlertService" as alertserv
+            component "ContactQualityAnalyzer" as cqa
+        }
+        component "LocalDataProvider\n(ChangeNotifier)" as provider
+        database "SQLite\n(mind_metric.db)" as sqlite <<sqflite>> #BBDEFB
+    }
+}
+
+' ── Connections ──
+headset -down-> brainflow : Bluetooth\n(LSL/BLE)
+
+brainflow -right-> sigproc : Raw EEG\n(8 x N)
+sigproc -right-> bandpower
+sigproc -down-> asr : Cleaned\nEEG
+bandpower -right-> mentalstate
+brainflow -down-> contactqual : RMS\nvalues
+
+bridge -down-> wsserver : JSON\nbroadcast
+bridge -down-> pyfire : PATCH\n/live
+
+wsserver -down..-> app : **WebSocket**\n(raw + clean\n8ch waveforms)
+pyfire -right-> rtdb : REST API
+
+rtdb <-down-> app : **Firebase SDK**\n(live data,\ncommands,\nhistory)
+auth <-down-> app : **Auth SDK**\n(email/password)
+fcm -down-> notifserv : **FCM Push**\n(schedule\nstart/stop)
+pyfcm -up-> fcm : HTTP v1\n(send alerts)
+
+provider -down-> sqlite : Read/Write
+sesscmd -up-> control : Write\ncommands
+ui -down-> services
+ui -left-> provider
+
+legend right
+  |= Layer |= Technology |
+  | EEG Hardware | Unicorn Hybrid Black (g.tec) |
+  | Host Bridge | Python 3, BrainFlow, NumPy, SciPy |
+  | Cloud | Firebase RTDB, Auth, FCM |
+  | Mobile App | Flutter/Dart, sqflite, Provider |
+endlegend
+
+@enduml
