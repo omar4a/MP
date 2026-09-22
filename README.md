@@ -17,14 +17,14 @@ graph LR
 
 **App (`lib/`)**
 - `screens/`: login and registration (Firebase Auth), dashboard, live **EEG monitor** with per-electrode **contact quality**, calibration, control panel (start/stop sessions remotely), analytics, alerts and settings.
-- `services/`: `session_commands` (app → bridge commands over RTDB), `contact_quality`, `local_database` (SQLite cache for offline history), `notification_service` / `alert_service` (FCM + local notifications, scheduled check-ins), `speech_service` (hands-free commands; ships a patched fork of `speech_to_text` under `packages/`).
+- `services/`: `session_commands` (app → bridge commands over RTDB), `contact_quality`, `local_database` (SQLite cache for offline history), `notification_service` / `alert_service` (FCM push alerts, scheduled session start/stop), `speech_service` (hands-free commands; ships a patched fork of `speech_to_text` under `packages/`).
 - `providers/`: state management with Provider.
 
 **Bridge (`lib/bridge.py`)**: headset acquisition, ASR artifact cleaning, band powers, mental-state heuristic, RTDB publishing and FCM alerts. The maintained version lives in [eeg-emotion-recognition](https://github.com/omar4a/eeg-emotion-recognition).
 
 ## Testing
 - Widget and unit tests for the dashboard, calibration, control panel, local database and speech service, using fake Firebase Auth/RTDB doubles (`test/support/`).
-- An on-device integration test of the full login → session → analytics workflow (`integration_test/`).
+- On-device integration tests: register → start session calibration, and scheduling session start/stop times (`integration_test/`).
 - `scripts/run_tests.ps1` runs everything on a connected Android device and collects the logs.
 
 ```bash
